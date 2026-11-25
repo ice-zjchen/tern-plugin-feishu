@@ -1,8 +1,8 @@
 schema = 1
 id = "tern-plugin-feishu"
 name = "飞书工作台"
-version = "0.2.0"
-description = "AI 判断飞书消息怎么处理：回复由你发送，需要深入的确认后开始任务"
+version = "0.3.0"
+description = "按议题聚合飞书群聊和私聊，逐目标回复、核对证据并交接任务"
 host = "host.luau"
 window = "window.luau"
 styles = ["styles/inbox.css"]

@@ -1,8 +1,6 @@
 --!strict
 local t = require("./t")
 local judgment = require("../src/core/judgment")
-local matter = require("../src/core/matter")
-local status = require("../src/core/status")
 
 local function parsed(output: any)
 	local value, err = judgment.parse(output)
@@ -11,7 +9,7 @@ local function parsed(output: any)
 	return value
 end
 
-t.test("analysis maps the prompt decisions to Matter kinds", function()
+t.test("analysis maps the prompt decisions to Topic kinds", function()
 	for decision, kind in ({ ignore = "fyi", reply = "reply", deep = "deep" } :: { [string]: string }) do
 		local value = parsed({ decision = decision, priority = "P1", summary = "Review the change" })
 		t.eq(value.kind, kind)
@@ -34,28 +32,93 @@ t.test("analysis keeps optional-field fallbacks without inventing a decision", f
 	end
 end)
 
-t.test("analysis preserves full drafts and explicit task details", function()
+t.test("a topic-level judgment never carries an outbound draft", function()
+	local value = parsed({
+		decision = "reply", summary = "Need an answer", draft = "私聊里的原话，不应外泄",
+	})
+	t.eq(value.draft, "")
+end)
+
+t.test("analysis preserves task details, risk and reply positions", function()
 	local value = parsed({
 		decision = "deep", priority = "P0", summary = "Deploy", why = "Waiting for a decision",
-		draft = "I will review it first.\n", risk = "Publish release",
+		risk = "Publish release",
 		task = { title = "Release review", prompt = "Review release 42; report whether it can ship." },
+		targets = {
+			{ chat_id = "oc_a", reply_to_id = "om_1", why = "需要回复" },
+			{ chat_id = "oc_a", reply_to_id = "om_1", why = "重复" },
+			{ chat_id = "oc_b", reply_to_id = "om_2" },
+			{ chat_id = "", reply_to_id = "om_bad" },
+			{ chat_id = "oc_a", reply_to_id = 3 },
+			"not a table",
+		},
 	})
 	t.eq(value.why, "Waiting for a decision")
-	t.eq(value.draft, "I will review it first.\n")
 	t.eq(value.risk, "Publish release")
 	t.eq(value.task.title, "Release review")
 	t.eq(value.task.prompt, "Review release 42; report whether it can ship.")
+	local targets = (value :: any).targets
+	t.eq(#targets, 2)
+	t.eq(targets[1].chat_id, "oc_a"); t.eq(targets[1].reply_to_id, "om_1")
+	t.eq(targets[2].chat_id, "oc_b"); t.eq(targets[2].reply_to_id, "om_2")
+	t.eq(targets[2].why, "")
 end)
 
-t.test("conversation empty fields leave drafts and judgments alone", function()
-	local reply, change, err = judgment.change({ reply = "Understood.", decision = "", draft = "", task = "", risk = "" })
+t.test("malformed reply positions fail closed without inventing a target", function()
+	local value = parsed({ decision = "reply", summary = "Answer", targets = "not an array" })
+	t.eq((value :: any).targets, nil)
+	local partial = parsed({ decision = "reply", summary = "Answer", targets = { { chat_id = "oc_a" }, "x", { reply_to_id = "om_1" } } })
+	t.eq((partial :: any).targets, nil)
+	local capped = parsed({
+		decision = "reply", summary = "Answer",
+		targets = {
+			{ chat_id = "c1", reply_to_id = "m1" }, { chat_id = "c2", reply_to_id = "m2" },
+			{ chat_id = "c3", reply_to_id = "m3" }, { chat_id = "c4", reply_to_id = "m4" },
+			{ chat_id = "c5", reply_to_id = "m5" }, { chat_id = "c6", reply_to_id = "m6" },
+			{ chat_id = "c7", reply_to_id = "m7" }, { chat_id = "c8", reply_to_id = "m8" },
+			{ chat_id = "c9", reply_to_id = "m9" },
+		},
+	})
+	t.eq(#(capped :: any).targets, 8)
+end)
+
+t.test("conversation empty fields leave judgments and tasks alone", function()
+	local reply, change, err = judgment.change({ reply = "Understood.", decision = "", task = "", risk = "" })
 	t.eq(err, nil)
 	t.eq(reply, "Understood.")
 	assert(change)
 	t.eq(change.kind, nil)
-	t.eq(change.draft, nil)
 	t.eq(change.task, nil)
 	t.eq(change.risk, nil)
+	t.eq(change.target_id, nil)
+end)
+
+t.test("conversation never accepts outbound draft text", function()
+	for _, output in {
+		{ reply = "已改", draft = "A cross-chat reply" },
+		{ reply = "已改", target_id = "t1", draft = "A reply" },
+	} do
+		local reply, change, err = judgment.change(output)
+		t.eq(reply, nil)
+		t.eq(change, nil)
+		assert(err)
+		t.eq(string.find(err, "回复稿", 1, true) ~= nil, true)
+	end
+	-- Whitespace carries no external text; the change stays valid without a draft.
+	local reply, change, err = judgment.change({ reply = "不需要回复稿", draft = " \n" })
+	t.eq(err, nil)
+	t.eq(reply, "不需要回复稿")
+	assert(change)
+	t.eq((change :: any).draft, nil)
+end)
+
+t.test("conversation may request a fresh isolated draft for one target", function()
+	local reply, change, err = judgment.change({ reply = "我按这个目标重新起草。", target_id = "t2" })
+	t.eq(err, nil)
+	t.eq(reply, "我按这个目标重新起草。")
+	assert(change)
+	t.eq(change.target_id, "t2")
+	t.eq(change.task, nil)
 end)
 
 t.test("conversation permits absent decisions but rejects invalid explicit decisions", function()
@@ -73,32 +136,21 @@ t.test("conversation permits absent decisions but rejects invalid explicit decis
 	end
 end)
 
-t.test("conversation changes use Matter kinds and preserve nonempty risk", function()
-	local _, change, err = judgment.change({ decision = "ignore", draft = "A reply", task = "Delete the test environment", risk = "Delete environment" })
+t.test("conversation changes use Topic kinds and preserve nonempty risk", function()
+	local _, change, err = judgment.change({ decision = "ignore", task = "Delete the test environment", risk = "Delete environment" })
 	t.eq(err, nil)
 	assert(change)
 	t.eq(change.kind, "fyi")
-	t.eq(change.draft, "A reply")
 	t.eq(change.task, "Delete the test environment")
 	t.eq(change.risk, "Delete environment")
 end)
 
-t.test("rewriting a task clears obsolete confirmation risk for consumers", function()
-	local m = matter.make({ message_id = "test-message", content = "Review a release" }, 0)
-	m.analysis.phase = "done"
-	m.analysis.judgment = parsed({ decision = "deep", risk = "Publish release", task = { prompt = "Publish release 42" } })
-	t.eq(status.needs_confirm(m), true)
+t.test("rewriting a task clears obsolete confirmation risk", function()
 	for _, risk in { "", " \n" } do
 		local _, change, err = judgment.change({ task = "Only inspect release 42", risk = risk })
 		t.eq(err, nil)
 		assert(change)
 		t.eq(change.risk, "")
-		local j = m.analysis.judgment
-		assert(j)
-		j.task.prompt = change.task or j.task.prompt
-		j.risk = change.risk or j.risk
-		t.eq(status.task_text(m), "Only inspect release 42")
-		t.eq(status.needs_confirm(m), false)
 	end
 	local _, change, err = judgment.change({ task = "Inspect release 43" })
 	t.eq(err, nil)
@@ -119,6 +171,56 @@ t.test("workspace is a separate field and Markdown cannot route it", function()
 		local _, patch, error_text = judgment.change({ workspace = bad })
 		t.eq(patch, nil); t.eq(type(error_text), "string")
 	end
+end)
+
+local function request(extra: any?): judgment.DraftRequest
+	local value: any = {
+		target_id = "t1", chat_id = "oc_target", revision = 7,
+		allowed_chat_ids = { "oc_target", "oc_cite" },
+	}
+	for key, field in extra or {} do value[key] = field end
+	return value
+end
+
+local function draft(output: any, extra: any?): (string?, string?)
+	return judgment.draft(output, request(extra))
+end
+
+t.test("a fresh draft is accepted only for its target, revision and cited scope", function()
+	local body, err = draft({ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target" }, draft = "  收到，我下午看。 \n" })
+	t.eq(err, nil)
+	t.eq(body, "收到，我下午看。")
+	local cited, cited_err = draft({ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target", "oc_cite" }, draft = "好的" })
+	t.eq(cited_err, nil)
+	t.eq(cited, "好的")
+end)
+
+t.test("stale or out-of-scope drafts are rejected without a partial write", function()
+	local invalid: { any } = {
+		{ target_id = "t2", revision = 7, cited_chat_ids = { "oc_target" }, draft = "好的" },
+		{ target_id = "t1", revision = 6, cited_chat_ids = { "oc_target" }, draft = "好的" },
+		{ target_id = "t1", revision = "7", cited_chat_ids = { "oc_target" }, draft = "好的" },
+		{ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target", "oc_other" }, draft = "好的" },
+		{ target_id = "t1", revision = 7, cited_chat_ids = { "oc_cite" }, draft = "好的" },
+		{ target_id = "t1", revision = 7, draft = "好的" },
+		{ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target" }, draft = "  \n" },
+		{ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target" } },
+		"not json",
+	}
+	for _, output in invalid do
+		local body, err = draft(output)
+		t.eq(body, nil)
+		assert(err)
+	end
+end)
+
+t.test("the cited scope must stay within the frozen allowed set", function()
+	local body, err = draft({ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target", "oc_other" }, draft = "好的" })
+	t.eq(body, nil)
+	assert(err)
+	local narrowed, narrowed_err = draft({ target_id = "t1", revision = 7, cited_chat_ids = { "oc_target" }, draft = "好的" })
+	t.eq(narrowed_err, nil)
+	t.eq(narrowed, "好的")
 end)
 
 t.done()

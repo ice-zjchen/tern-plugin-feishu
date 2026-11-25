@@ -6,7 +6,7 @@ local omp = require("./omp")
 local prompts = require("./prompts")
 local settings = require("../shared/settings")
 local sources = require("../core/image_sources")
-local matter = require("../core/matter")
+local context_plan = require("../core/context")
 local markup = require("../shared/markup")
 
 local vision = {}
@@ -33,15 +33,19 @@ local function readable(path: string): boolean
 		or (string.sub(bytes, 1, 4) == "RIFF" and string.sub(bytes, 9, 12) == "WEBP")
 end
 
-function vision.assess(m: any, task: string, notice: (string?) -> (), done: ({ any }, number, any, string?) -> ())
-	local images, evidence, selected = {}, sources.describe(m, task), {}
+function vision.assess(topic: any, task: string, notice: (string?) -> (), done: ({ any }, number, any, string?) -> ())
+	local images, evidence, selected = {}, sources.describe(topic, nil, task), {}
 	for _, entry in evidence do if entry.selected then table.insert(selected, entry) end end
 	if not settings.get("agent_images") then done(evidence, 0, nil, "图片分析已关闭，请开启“把图片发给 AI”或补充图片文字内容。"); return end
 	if #selected > 3 then done(evidence, 0, nil, "本次最多查看 3 张图片，请明确任务需要的图片。"); return end
 	local function load(at: number)
 		if at > #selected then
-			local input = { task = task, trigger = { message_id = m.latest_id or m.id, content = markup.clean(m.content) },
-				thread = matter.agent_thread(m), images = selected }
+			local input = {
+				task = task,
+				topic = { id = topic.id, title = topic.title },
+				evidence = (context_plan.evidence(topic)),
+				images = selected,
+			}
 			omp.turn({ purpose = "vision", ephemeral = true, images = images,
 				prompt = prompts.render("vision", "assess_turn", { input = tern.json.encode(input, true) }) }, notice,
 				function(said, _session, cost, err)

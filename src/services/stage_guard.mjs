@@ -1,10 +1,19 @@
 // --tools/--no-tools filter built-ins, not discovered MCP tools. This explicit
 // extension fences the complete registry without changing the user's profile.
+const ALLOWED = {
+	vision: [],
+	relevance: ['eval', 'read'],
+	// Topic clustering and per-target drafting see only the prompt text; the
+	// empty allowlist must survive registry refreshes, not just startup.
+	cluster: [],
+	draft: [],
+};
+
 export function install(api, purpose, systemPrompt) {
-	if (!['vision', 'relevance'].includes(purpose) || typeof systemPrompt !== 'string' || !systemPrompt.trim()) {
+	const allowed = ALLOWED[purpose];
+	if (!Array.isArray(allowed) || typeof systemPrompt !== 'string' || !systemPrompt.trim()) {
 		throw new Error('Invalid Feishu isolated-stage configuration');
 	}
-	const allowed = purpose === 'relevance' ? ['eval', 'read'] : [];
 	const constrain = async () => {
 		const active = api.getActiveTools();
 		if (active.length !== allowed.length || allowed.some(name => !active.includes(name))) {

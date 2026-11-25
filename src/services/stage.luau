@@ -3,13 +3,19 @@
 -- Isolated stages retain global model/auth/image configuration, not business context.
 local stage = {}
 
-export type Purpose = "analysis" | "chat" | "relevance" | "vision" | "task"
+export type Purpose = "analysis" | "chat" | "relevance" | "vision" | "task" | "cluster" | "draft"
 export type Turn = {
 	purpose: Purpose, prompt: string, resume: string?, ephemeral: boolean?, images: { string }?, system_prompt: string?,
 }
 
+-- Stages that run without the user's workspace: clustering and per-target
+-- drafting must never inherit business instructions, skills or tools.
+local ISOLATED: { [string]: boolean } = {
+	relevance = true, vision = true, cluster = true, draft = true,
+}
+
 function stage.isolated(purpose: Purpose): boolean
-	return purpose == "relevance" or purpose == "vision"
+	return ISOLATED[purpose] == true
 end
 
 function stage.mark(purpose: Purpose, prompt: string): string
@@ -55,13 +61,17 @@ function stage.command(turn: Turn, env: any, program: string, system: string, mo
 		end
 		-- --tools only filters built-ins. The explicit guard also fences MCP and
 		-- custom tool refreshes without replacing the user's auth/model profile.
+		-- `--no-tools` alone is not the boundary; the guard keeps every registry
+		-- refresh (session start and before each request) at the allowed set.
 		table.insert(argv, "--extension")
 		table.insert(argv, env.guard)
-		if turn.purpose == "vision" then
-			table.insert(argv, "--no-tools")
-		else
+		if turn.purpose == "relevance" then
 			table.insert(argv, "--tools")
 			table.insert(argv, "eval,read")
+		else
+			-- vision, cluster and per-target drafting read only their prompt and
+			-- attached text; no tool may touch the workspace or the network.
+			table.insert(argv, "--no-tools")
 		end
 	end
 	if isolated or turn.ephemeral then

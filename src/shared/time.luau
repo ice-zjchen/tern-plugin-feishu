@@ -22,10 +22,43 @@ function time.parse(value: string): number?
 	if not (y and mo and d and h and mi) then
 		return nil
 	end
-	return os.time({
-		year = tonumber(y) :: number, month = tonumber(mo) :: number, day = tonumber(d) :: number,
-		hour = tonumber(h) :: number, min = tonumber(mi) :: number, sec = tonumber(s) or 0,
-	})
+	-- Luau os.time(table) interprets fields as UTC. Resolve the local offset at
+	-- the resulting instant, not today's offset (which may differ across DST).
+	local wall = os.time({ year = tonumber(y) :: number, month = tonumber(mo) :: number, day = tonumber(d) :: number,
+		hour = tonumber(h) :: number, min = tonumber(mi) :: number, sec = tonumber(s) or 0 })
+	local at = wall
+	for _ = 1, 3 do
+		local fields = os.date("*t", at) :: any
+		local delta = wall - os.time(fields)
+		if delta == 0 then return at end
+		at += delta
+	end
+	return nil -- nonexistent wall time during the spring-forward gap
+end
+
+-- Persist coverage in UTC. Parsing an offset timestamp with os.time would
+-- reinterpret its calendar fields in the current timezone after travel or DST.
+function time.iso_utc(at: number): string
+	return os.date("!%Y-%m-%dT%H:%M:%SZ", at) :: string
+end
+
+function time.parse_iso(value: string): number?
+	local y, m, d, h, mi, s, zone = string.match(value, "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)(.*)$")
+	if not (y and zone) then return nil end
+	local year, month, day = tonumber(y) :: number, tonumber(m) :: number, tonumber(d) :: number
+	local hour, minute, second = tonumber(h) :: number, tonumber(mi) :: number, tonumber(s) :: number
+	if month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 59 then return nil end
+	local offset = 0
+	if zone ~= "Z" then
+		local sign, oh, om = string.match(zone, "^([+-])(%d%d):(%d%d)$")
+		if not sign then return nil end
+		local hours, mins = tonumber(oh) :: number, tonumber(om) :: number
+		if hours > 23 or mins > 59 then return nil end
+		offset = (hours * 3600 + mins * 60) * (if sign == "-" then -1 else 1)
+	end
+	local wall = os.time({ year = year, month = month, day = day, hour = hour, min = minute, sec = second })
+	if os.date("!%Y-%m-%d", wall) ~= string.sub(value, 1, 10) then return nil end
+	return wall - offset
 end
 
 -- The short label for a message time and the full text for its tooltip: today
@@ -38,7 +71,7 @@ function time.format(value: string, now: number?): (string, string)
 	end
 	local year, month, day = tonumber(y) :: number, tonumber(mo) :: number, tonumber(d) :: number
 	local hour, minute = tonumber(h) :: number, tonumber(mi) :: number
-	local date = local_date(os.time({ year = year, month = month, day = day, hour = 12, min = 0, sec = 0 }))
+	local date = os.date("!*t", os.time({ year = year, month = month, day = day, hour = 12 })) :: any
 	if date.year ~= year or date.month ~= month or date.day ~= day or hour > 23 or minute > 59 then
 		return value, value
 	end

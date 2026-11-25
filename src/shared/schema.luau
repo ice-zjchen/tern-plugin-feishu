@@ -25,17 +25,22 @@ schema.FIELDS = ({
 	{ id = "thread_size", group = "agent", kind = "choice", default = 10, choices = { 5, 10, 20, 50 }, label = "会话上下文条数" },
 	{ id = "use_agenda", group = "agent", kind = "switch", default = true, label = "提供今日日程", hint = "需要日历权限" },
 	{ id = "agent_images", group = "agent", kind = "switch", default = true, label = "把图片发给 AI", hint = "初判与任务图片评估；每次最多 3 张" },
+	{ id = "topic_history_days", group = "agent", kind = "choice", default = 14, choices = { 7, 14, 30 }, label = "历史 Topic 回看天数", hint = "已完结 Topic 参与关联检索、拆合约束与静默吸收的天数" },
 
 	{ id = "thinking", group = "environment", kind = "choice", default = "default", choices = { "default", "off", "low", "medium", "high" }, label = "思考强度" },
 	{ id = "model_analysis", group = "environment", kind = "text", default = "", label = "初判模型", hint = "如 opus 或 @smol；留空用默认模型" },
 	{ id = "model_chat", group = "environment", kind = "text", default = "", label = "对话模型", hint = "/ 对话用；留空用默认模型" },
 	{ id = "model_relevance", group = "environment", kind = "text", default = "", label = "判断调度模型", hint = "发起 judge() 的主模型；裁判由 judge 角色配置决定，留空用默认模型" },
+	{ id = "model_cluster", group = "environment", kind = "text", default = "", label = "聚类模型", hint = "Topicizer 轻量聚类模型，如 @smol；留空用默认模型" },
 	{ id = "workspace", group = "environment", kind = "text", default = "", label = "Workspace 目录", hint = "AI 分析和任务的启动目录，支持绝对路径或 ~/；留空或不存在时用插件数据目录" },
 	{ id = "skills_dir", group = "environment", kind = "text", default = "", label = "Skills 目录", hint = "额外技能目录，相对 Workspace；留空用默认发现规则" },
 
 	{ id = "source_mention", group = "sources", kind = "switch", default = true, label = "@我" },
 	{ id = "source_dm", group = "sources", kind = "switch", default = true, label = "私聊" },
 	{ id = "source_star", group = "sources", kind = "switch", default = true, label = "星标联系人" },
+	{ id = "chat_scope", group = "sources", kind = "choice", default = "mentions_only", choices = { "mentions_only", "recent_active", "all_unmuted", "whitelist" }, label = "采集范围", hint = "仅强信号：检索 @我/私聊/星标；最近活跃：每轮取最近活跃的会话；全部未免打扰：按创建时间轮转；白名单：仅匹配指定会话" },
+	{ id = "chat_limit", group = "sources", kind = "choice", default = 20, choices = { 10, 20, 50, 100 }, label = "每轮扫描会话数", hint = "每轮最多读取的会话数；也是会话列表轮转预算，到末页后从头开始" },
+	{ id = "chat_whitelist", group = "sources", kind = "text", default = "", label = "会话白名单", hint = "逗号分隔的群名关键词或 chat_id；采集范围为白名单时生效" },
 	{ id = "bot_profile", group = "sources", kind = "text", default = "", label = "@机器人 立即处理", hint = "专用机器人在 lark-cli 中的 profile 名；留空不启用。只处理你本人在群里 @机器人 的指令" },
 
 	{ id = "hide_atall", group = "filters", kind = "switch", default = false, label = "隐藏 @所有人", hint = "星标联系人发的也隐藏；同时 @我 的仍显示" },

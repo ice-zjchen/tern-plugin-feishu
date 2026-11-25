@@ -16,6 +16,7 @@ local ids = require("../ui/ids")
 local input = require("../ui/input")
 local ui = require("../ui/inbox")
 local fetch = require("./fetch")
+local topicizer = require("../services/topicizer")
 local workbench_events = require("../services/events")
 local launch = require("../services/launch")
 local status = require("../core/status")
@@ -74,7 +75,7 @@ local function sync_timers(rt)
 		timer(rt, "tick", 60000, function() dispatch(rt, { type = "tick" }) end)
 	end
 	local tasked = false
-	for _, m in rt.model.items do
+	for _, m in rt.model.topics do
 		if not status.settled(m) and (m.disposition == "doing" or (m.task and m.task.request_id)) then tasked = true; break end
 	end
 	if tasked and not rt.timers.tasks then
@@ -125,7 +126,7 @@ end
 
 poll_tasks = function(rt)
 	local tasks, changed = {}, false
-	for _, m in rt.model.items do
+	for _, m in rt.model.topics do
 		if not status.settled(m) and (m.disposition == "doing" or (m.task and m.task.request_id)) then
 			local task = bridge.task(m.id)
 			tasks[m.id] = task
@@ -155,13 +156,19 @@ execute = function(rt, effect)
 	elseif ty == "copy" then cx:copy(effect.text)
 	elseif ty == "toast" then cx:toast("error", effect.title, effect.detail or "")
 	elseif ty == "focus" then
-		local id = if effect.mode == "draft" then ids.DRAFT_ID elseif effect.mode == "command" then ids.COMMAND_ID
+		local id = if effect.mode == "draft" and effect.target_id then ids.target_draft_id(effect.target_id)
+			elseif effect.mode == "draft" then ids.DRAFT_ID elseif effect.mode == "command" then ids.COMMAND_ID
 			elseif effect.mode == "setting" then ids.field_control_id(effect.setting) else tern.json.null
 		cx:frame({ { "focus", id } })
 	elseif ty == "fetch" then
 		fetch.run(effect, function(event)
-			event.decisions = store.decisions()
+			if event.type == "fetched" then event.decisions = store.decisions() end
 			dispatch(rt, event)
+		end)
+	elseif ty == "cluster" then
+		topicizer.run(effect.batch, function(w) notice(rt, w) end, function(routes, cost, err)
+			dispatch(rt, { type = "clustered", gen = effect.gen, batch = effect.batch,
+				routes = routes, cost = cost, error = err })
 		end)
 	elseif ty == "chat-settings" then
 		lark.chat_settings(effect.ids, function(found, err)
@@ -187,32 +194,37 @@ execute = function(rt, effect)
 		local cached = rt.model.images[effect.key]
 		if cached and cached.path then loaded(cached.path, nil) else lark.download_image(effect.message_id, effect.key, loaded) end
 	elseif ty == "analyze" then
-		local thread = effect.matter.thread or {}
-		local through = if #thread > 0 then thread[#thread].id else nil
+		local topic = effect.topic
 		local finished = false
-		local token = ai.analyze(effect.matter, effect.extras, effect.images, function(w) notice(rt, w) end, function(judgment, session, cost, err, run)
+		local token = ai.analyze(topic, effect.extras, effect.images, function(w) notice(rt, w) end, function(judgment, session, cost, err, run, request)
 			finished = true
 			local turn = rt.turns[effect.id]
 			if turn and turn.gen == effect.gen then rt.turns[effect.id] = nil end
 			dispatch(rt, { type = "analyzed", id = effect.id, gen = effect.gen, judgment = judgment, session = session,
-				cost = cost, error = err, run = run, through = through })
+				cost = cost, error = err, run = run, request = request })
 		end)
 		if token and not finished then rt.turns[effect.id] = { gen = effect.gen, token = token } end
+	elseif ty == "draft" then
+		ai.draft(effect.topic, effect.target_id, effect.extras, function(w) notice(rt, w) end, function(draft, cost, err, run, request)
+			dispatch(rt, { type = "drafted", id = effect.id, target_id = effect.target_id, revision = effect.revision,
+				gen = effect.gen, draft = draft, cost = cost, error = err, run = run, request = request })
+		end)
 	elseif ty == "stop-analysis" then
 		local turn = rt.turns[effect.id]
 		if turn and turn.gen == effect.gen then omp.stop(turn.token) end
 	elseif ty == "converse" then
-		ai.converse(effect.matter, effect.extras, effect.current, effect.said, function(w) notice(rt, w) end, function(reply, change, session, cost, err, run)
+		ai.converse(effect.topic, effect.extras, effect.current, effect.said, function(w) notice(rt, w) end, function(reply, change, session, cost, err, run)
 			dispatch(rt, { type = "conversed", id = effect.id, gen = effect.gen, reply = reply, change = change,
 				session = session, cost = cost, error = err, run = run })
 		end)
 	elseif ty == "prepare" or ty == "context" then
-		ai.prepare_task(effect.matter, effect.task, function(w) notice(rt, w) end, function(prompt, cost, err, needs)
+		ai.prepare_task(effect.topic, effect.task, function(w) notice(rt, w) end, function(prompt, cost, err, needs)
 			dispatch(rt, { type = if ty == "context" then "context-prepared" else "prepared",
 				id = effect.id, gen = effect.gen, revision = effect.revision,
 				prompt = prompt, cost = cost, error = err, needs = needs })
 		end)
 	elseif ty == "write-task" then
+		assert(bridge.id_of(bridge.LINK .. effect.id) == effect.id, "此历史议题 ID 无法用于任务链接")
 		assert(effect.default_workspace_setting == settings.get("workspace"), "默认 Workspace 已变化，请重新确认")
 		local env = launch.prepare()
 		assert(not env.warning, env.warning or "默认 Workspace 不可用，请重新确认")
@@ -242,7 +254,7 @@ execute = function(rt, effect)
 			local since = os.date("%Y-%m-%d %H:%M", effect.since)
 			for _, message in data.messages do
 				if not message.deleted and tostring(message.create_time or "") >= since then
-					dispatch(rt, { type = "spoken", id = effect.id, revision = effect.revision, text = markup.clean(tostring(message.content or "")) })
+					dispatch(rt, { type = "spoken", id = effect.id, revision = effect.revision, target_id = effect.target_id, text = markup.clean(tostring(message.content or "")) })
 					break
 				end
 			end
@@ -251,10 +263,10 @@ execute = function(rt, effect)
 	elseif ty == "bot-bind" then
 		tern.kv.set("bot_owner", { profile = settings.get("bot_profile"), open_id = effect.open_id })
 	elseif ty == "bot-fetch" then
-		local profile = settings.get("bot_profile")
+		local profile, listener = settings.get("bot_profile"), rt.bot
 		lark.message(effect.target, function(message, err)
-			if settings.get("bot_profile") ~= profile then return end
-			if message and (message.chat_id ~= effect.chat_id or message.deleted) then
+			if rt.bot ~= listener or settings.get("bot_profile") ~= profile then return end
+			if message and (message.message_id ~= effect.target or message.chat_id ~= effect.chat_id or message.deleted) then
 				message, err = nil, "指令目标已撤回或不在同一会话，未启动分析。"
 			end
 			dispatch(rt, { type = "bot-message", message = message, error = err, instruction = effect.instruction,
@@ -270,10 +282,10 @@ end
 local function failed_effect(rt, effect, err)
 	local ty = effect.type
 	local event_type = ({ fetch = "fetched", ["read-status"] = "read-status", thread = "thread", analyze = "analyzed", converse = "conversed",
-		prepare = "prepared", context = "context-prepared" })[ty]
+		cluster = "clustered", draft = "drafted", prepare = "prepared", context = "context-prepared" })[ty]
 	if event_type then
-		dispatch(rt, { type = event_type, id = effect.id, gen = effect.gen, revision = effect.revision,
-			latest = effect.latest, error = tostring(err), found = {}, added = effect.added })
+		dispatch(rt, { type = event_type, id = effect.id, target_id = effect.target_id, gen = effect.gen, revision = effect.revision,
+			latest = effect.latest, batch = effect.batch, error = tostring(err), found = {}, added = effect.added })
 	elseif ty == "image" then dispatch(rt, { type = "image", key = effect.key, error = tostring(err) })
 	elseif ty == "write-task" then
 		dispatch(rt, { type = "task-write-failed", id = effect.id, revision = effect.revision, error = tostring(err) })
@@ -282,7 +294,7 @@ local function failed_effect(rt, effect, err)
 	elseif ty == "chat-settings" then
 		dispatch(rt, { type = "chat-settings", gen = effect.gen, ids = effect.ids, fresh = effect.fresh, found = {}, error = tostring(err) })
 	elseif ty == "bot-fetch" then
-		dispatch(rt, { type = "bot-message", error = tostring(err), instruction = effect.instruction })
+		dispatch(rt, { type = "bot-message", error = tostring(err), command = effect.command, bot_profile = settings.get("bot_profile") })
 	else error(err, 0) end
 end
 
@@ -321,11 +333,11 @@ function runtime.start()
 	if active then return active end
 	local cfg = config()
 	local model = store.load(cfg) or snapshot.empty(cfg)
-	local ids = {}; for _, m in model.items do table.insert(ids, m.id) end
+	local ids = {}; for _, m in model.topics do table.insert(ids, m.id) end
 	bridge.migrate(ids)
 	-- Recover a publication interrupted before task-written reached the snapshot;
 	-- its confirmation already exists. This never starts or reconfirms old work.
-	for _, m in model.items do
+	for _, m in model.topics do
 		local request = bridge.request(m.id)
 		if m.task and not m.task.request_id and task_rules.valid_request(request)
 			and request.matter_id == m.id and m.task.revision == request.revision then
@@ -371,7 +383,7 @@ function runtime.key(rt, key, cx)
 end
 
 function runtime.title(rt)
-	return views.tab_name(rt.model.items, rt.model.loading, rt.model.problem)
+	return views.tab_name(rt.model.topics, rt.model.loading, rt.model.problem)
 end
 
 function runtime.save(rt)

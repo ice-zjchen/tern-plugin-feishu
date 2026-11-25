@@ -2,6 +2,7 @@
 -- event-listener helpers explicitly select their profile. Credentials stay in CLI.
 
 local tern = require("tern")
+local time = require("../shared/time")
 
 local lark = {}
 
@@ -65,16 +66,11 @@ local function run(args: { string }, opts: { stdin: string?, timeout_ms: number?
 	end
 end
 
--- ISO 8601 with this machine's UTC offset, as the CLI's time flags want.
+-- UTC ISO 8601 for CLI time flags; an instant, not a local wall-clock field.
 local function iso(at: number): string
-	local utc = os.date("!*t", at) :: any
-	utc.isdst = false
-	local offset = os.difftime(at, os.time(utc))
-	local sign = if offset < 0 then "-" else "+"
-	offset = math.abs(offset)
-	return os.date("%Y-%m-%dT%H:%M:%S", at)
-		.. string.format("%s%02d:%02d", sign, offset // 3600, (offset % 3600) // 60)
+	return time.iso_utc(at)
 end
+lark.iso = iso
 
 -- The current user's open_id.
 function lark.whoami(done: (string?, string?) -> ())
@@ -133,6 +129,128 @@ function lark.search(query: { filters: { string }, since: number?, token: string
 		local token = if type(data.page_token) == "string" and data.page_token ~= "" then data.page_token else nil
 		if more and not token then
 			done(nil, "服务端仍有更多结果，但未返回有效分页游标。")
+			return
+		end
+		done({ messages = messages, has_more = more, page_token = token }, nil)
+	end)
+end
+
+-- One page of the user's chats. `sort` is active_time or create_time; `types`
+-- is "p2p,group" or "group"; exclude_muted is user-identity only.
+export type ChatPage = { chats: { any }, has_more: boolean, page_token: string? }
+
+function lark.chats(query: { types: string, sort: string, limit: number, token: string?, exclude_muted: boolean? }, done: (ChatPage?, string?) -> ())
+	local args = {
+		"im", "+chat-list", "--as", "user", "--format", "json",
+		"--types", query.types, "--sort", query.sort, "--page-size", tostring(math.clamp(query.limit, 1, 100)),
+	}
+	if query.exclude_muted then
+		table.insert(args, "--exclude-muted")
+	end
+	if query.token then
+		table.insert(args, "--page-token")
+		table.insert(args, query.token)
+	end
+	run(args, nil, function(data, err)
+		if err then
+			done(nil, err)
+			return
+		end
+		if type(data) ~= "table" or (data.chats ~= nil and type(data.chats) ~= "table") then
+			done(nil, "会话列表响应格式不符合预期。请升级 lark-cli。")
+			return
+		end
+		local chats = data.chats or {}
+		for _, chat in chats do
+			if type(chat) ~= "table" or type(chat.chat_id) ~= "string" or chat.chat_id == "" then
+				done(nil, "会话列表缺少有效的 chat_id。请检查 lark-cli 版本。")
+				return
+			end
+		end
+		local more = data.has_more == true
+		local token = if type(data.page_token) == "string" and data.page_token ~= "" then data.page_token else nil
+		if more and not token then
+			done(nil, "会话列表仍有更多结果，但未返回有效分页游标。")
+			return
+		end
+		done({ chats = chats, has_more = more, page_token = token }, nil)
+	end)
+end
+
+-- One ascending page of a chat's messages inside a fixed [start, finish] range.
+-- `--end` is pinned by the caller for the whole interval, so page overlap is the
+-- caller's one-second re-read and never a moving window.
+export type MessagePage = { messages: { any }, has_more: boolean, page_token: string? }
+
+function lark.chat_messages(query: { chat_id: string, start: number, finish: number, token: string?, page_size: number? }, done: (MessagePage?, string?) -> ())
+	local args = {
+		"im", "+chat-messages-list", "--as", "user", "--chat-id", query.chat_id,
+		"--order", "asc", "--no-reactions", "--format", "json",
+		"--page-size", tostring(math.clamp(query.page_size or 50, 1, 50)),
+		"--start", iso(query.start), "--end", iso(query.finish),
+	}
+	if query.token then
+		table.insert(args, "--page-token")
+		table.insert(args, query.token)
+	end
+	run(args, nil, function(data, err)
+		if err then
+			done(nil, err)
+			return
+		end
+		if type(data) ~= "table" or (data.messages ~= nil and type(data.messages) ~= "table") then
+			done(nil, "会话消息响应格式不符合预期。请升级 lark-cli。")
+			return
+		end
+		local messages = data.messages or {}
+		for _, message in messages do
+			if type(message) ~= "table" or type(message.message_id) ~= "string" or message.message_id == "" then
+				done(nil, "会话消息缺少有效的 message_id。请检查 lark-cli 版本。")
+				return
+			end
+		end
+		local more = data.has_more == true
+		local token = if type(data.page_token) == "string" and data.page_token ~= "" then data.page_token else nil
+		if more and not token then
+			done(nil, "会话消息仍有更多结果，但未返回有效分页游标。")
+			return
+		end
+		done({ messages = messages, has_more = more, page_token = token }, nil)
+	end)
+end
+
+-- One ascending page of a thread's replies. Used to finish an inline
+-- `thread_replies` expansion the CLI flagged as truncated or failed.
+function lark.thread_messages(query: { thread_id: string, token: string?, page_size: number? }, done: (MessagePage?, string?) -> ())
+	local args = {
+		"im", "+threads-messages-list", "--as", "user", "--thread", query.thread_id,
+		"--order", "asc", "--no-reactions", "--format", "json",
+		"--page-size", tostring(math.clamp(query.page_size or 50, 1, 50)),
+	}
+	if query.token then
+		table.insert(args, "--page-token")
+		table.insert(args, query.token)
+	end
+	run(args, nil, function(data, err)
+		if err then
+			done(nil, err)
+			return
+		end
+		if type(data) ~= "table" or (data.messages ~= nil and type(data.messages) ~= "table") then
+			done(nil, "话题回复响应格式不符合预期。请升级 lark-cli。")
+			return
+		end
+		local messages = data.messages or {}
+		for _, message in messages do
+			if type(message) ~= "table" or type(message.message_id) ~= "string" or message.message_id == "" then
+				done(nil, "话题回复缺少有效的 message_id。请检查 lark-cli 版本。")
+				return
+			end
+		end
+		local more = data.has_more == true
+		local token = if type(data.page_token) == "string" and data.page_token ~= "" then data.page_token else nil
+		if more and not token then
+			done(nil, "话题回复仍有更多结果，但未返回有效分页游标。")
 			return
 		end
 		done({ messages = messages, has_more = more, page_token = token }, nil)

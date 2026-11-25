@@ -69,3 +69,18 @@ test('guard does not silently accept a missing stage or dedicated system prompt'
 		assert.throws(() => install(api, 'vision', system), /Invalid Feishu/);
 	}
 });
+
+test('cluster and draft remove every tool and fence registry refreshes', async () => {
+	for (const purpose of ['cluster', 'draft']) {
+		const run = runtime(purpose);
+		await run.hooks.get('session_start')();
+		assert.deepEqual(run.active(), []);
+		for (const name of ['read', 'eval', 'bash', 'mcp__late_tool', 'custom_tool']) {
+			run.reactivate(name);
+			assert.equal(run.call(name).block, true);
+		}
+		const result = await run.hooks.get('before_agent_start')({ systemPrompt: 'ambient MCP instructions' });
+		assert.deepEqual(run.active(), []);
+		assert.equal(result.systemPrompt, `isolated ${purpose} system`);
+	}
+});

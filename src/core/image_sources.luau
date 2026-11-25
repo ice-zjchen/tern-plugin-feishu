@@ -1,33 +1,76 @@
 --!strict
--- Choose existing image resources, not inferred image contents.
+-- Choose existing image resources, not inferred image contents. A topic may
+-- span several chats; selecting a chat limits evidence to that bucket.
 local markup = require("../shared/markup")
 local context = require("./context")
 local sources = {}
 
-function sources.describe(m: any, task: string?): { any }
-	local current = m.latest_id or m.id
-	local selected_explicit, trigger_image = false, false
-	local result, seen = {}, {}
-	local latest = nil
-	local function add(id: string, content: string, deleted: boolean)
-		if deleted then return end
-		for _, key in markup.images(content, math.huge) do
-			local identity = id .. ":" .. key
-			if seen[identity] then continue end
-			seen[identity], latest = true, id
-			local explicit = context.has_locator(task or "", id) or context.has_locator(task or "", key)
-			selected_explicit = selected_explicit or explicit
-			trigger_image = trigger_image or id == current
-			table.insert(result, { source_message_id = id, file_key = key,
-				selected = id == current or explicit, status = "uninspected" })
+export type Entry = {
+	source_message_id: string,
+	chat_id: string,
+	file_key: string,
+	selected: boolean,
+	status: string,
+}
+
+local function refers_to_image(task: string): boolean
+	return string.find(task, "截图", 1, true) ~= nil or string.find(task, "上图", 1, true) ~= nil
+		or string.find(string.lower(task), "screenshot", 1, true) ~= nil
+end
+
+-- `chat_id` restricts the scan to one target chat (per-target drafting/citation);
+-- otherwise the whole topic is considered. Selection follows the task's explicit
+-- locators, else the trigger messages, else the newest picture when the user
+-- merely says "the screenshot".
+function sources.describe(topic: any, chat_id: string?, task: string?): { Entry }
+	local wanted = task or ""
+	local result: { Entry } = {}
+	local seen: { [string]: boolean } = {}
+	local latest: Entry? = nil
+	local latest_time: string? = nil
+	local selected_explicit = false
+	for _, bucket in context.buckets(topic) do
+		if chat_id == nil or bucket.chat_id == chat_id then
+			local triggers: { [string]: boolean } = {}
+			local any_trigger = false
+			for _, id in bucket.trigger_ids or {} do
+				if type(id) == "string" then
+					triggers[id], any_trigger = true, true
+				end
+			end
+			local messages = if type(bucket.messages) == "table" then bucket.messages else {}
+			local newest = context.latest_id(bucket)
+			for _, message in messages do
+				if type(message) == "table" and type(message.id) == "string" and message.deleted ~= true then
+					local id = message.id :: string
+					for _, key in markup.images(tostring(message.content or ""), math.huge) do
+						local identity = bucket.chat_id .. "\0" .. id .. "\0" .. key
+						if not seen[identity] then
+							seen[identity] = true
+							local explicit = context.has_locator(wanted, id) or context.has_locator(wanted, key)
+							selected_explicit = selected_explicit or explicit
+							local trigger = triggers[id] or (not any_trigger and id == newest)
+							local entry: Entry = {
+								source_message_id = id,
+								chat_id = bucket.chat_id,
+								file_key = key,
+								selected = trigger or explicit,
+								status = "uninspected",
+							}
+							table.insert(result, entry)
+							local time = tostring(message.time or "")
+							if not latest or time >= (latest_time or "") then
+								latest, latest_time = entry, time
+							end
+						end
+					end
+				end
+			end
 		end
 	end
-	add(current, m.content, m.deleted == true)
-	for _, message in m.thread or {} do add(message.id, message.content, message.deleted == true) end
-	local refers_to_image = string.find(task or "", "截图", 1, true) or string.find(task or "", "上图", 1, true)
-		or string.find(string.lower(task or ""), "screenshot", 1, true)
-	if refers_to_image and not trigger_image and not selected_explicit then
-		for _, entry in result do entry.selected = entry.source_message_id == latest end
+	local chosen = latest
+	if refers_to_image(wanted) and not selected_explicit and chosen then
+		chosen.selected = true
 	end
 	return result
 end

@@ -166,4 +166,117 @@ t.test("task-selected images use vision directly while unrelated thread images d
 	t.eq(context.use_vision({ { selected = true, status = "inspected", cached = true } }), true)
 end)
 
+t.test("topic evidence is per chat, ordered, cleaned and watermark free", function()
+	local value = {
+		id = "topic-1",
+		buckets = {
+			oc_b = { chat_id = "oc_b", chat_name = "B 群", chat_type = "group", trigger_ids = {}, watermark = nil,
+				messages = { { id = "om_b1", sender = "张三", time = "2026-01-01 10:05", content = "收到 [Image: img_b]", mine = false } } },
+			oc_a = { chat_id = "oc_a", chat_name = "A 群", chat_type = "group", trigger_ids = { "om_a1" }, watermark = nil,
+				messages = {
+					{ id = "om_a1", sender = "李四", time = "2026-01-01 10:00", content = "@我 看一下", mine = false },
+					{ id = "om_a2", sender = "我", time = "2026-01-01 10:01", content = "好", mine = true },
+				} },
+		},
+	}
+	local list = context.buckets(value)
+	t.eq(#list, 2)
+	t.eq(list[1].chat_id, "oc_a"); t.eq(list[2].chat_id, "oc_b")
+	local evidence, watermarks = context.evidence(value)
+	t.eq(#evidence, 2)
+	t.eq(evidence[1].chat_name, "A 群")
+	t.eq(#evidence[1].messages, 2)
+	t.eq(evidence[1].messages[1].message_id, "om_a1")
+	t.eq(evidence[1].messages[1].chat_id, "oc_a")
+	t.eq(evidence[1].messages[1].mention, true)
+	t.eq(evidence[1].messages[1].mine, false)
+	t.eq(evidence[1].messages[2].mine, true)
+	t.eq(evidence[1].messages[2].mention, false)
+	t.eq(evidence[2].messages[1].content, "收到 [图片]")
+	t.eq(watermarks.oc_a, "om_a2")
+	t.eq(watermarks.oc_b, "om_b1")
+end)
+
+t.test("evidence can be restricted to the target and cited chats only", function()
+	local value = { id = "t", buckets = {
+		oc_a = { chat_id = "oc_a", messages = { { id = "a1", content = "A" } }, trigger_ids = {} },
+		oc_b = { chat_id = "oc_b", messages = { { id = "b1", content = "B" } }, trigger_ids = {} },
+		oc_c = { chat_id = "oc_c", messages = { { id = "c1", content = "C" } }, trigger_ids = {} },
+	} }
+	local evidence, watermarks = context.evidence(value, { chat_ids = { oc_a = true, oc_c = true } })
+	t.eq(#evidence, 2)
+	t.eq(evidence[1].chat_id, "oc_a")
+	t.eq(evidence[2].chat_id, "oc_c")
+	t.eq(watermarks.oc_b, nil)
+	t.eq(watermarks.oc_c, "c1")
+end)
+
+t.test("continuation sends only the suffix after every bucket watermark", function()
+	local value = { id = "t", buckets = {
+		oc_a = { chat_id = "oc_a", watermark = "a1", trigger_ids = {},
+			messages = { { id = "a1", content = "old" }, { id = "a2", content = "new" } } },
+		oc_b = { chat_id = "oc_b", watermark = "b2", trigger_ids = {},
+			messages = { { id = "b1", content = "old" }, { id = "b2", content = "old" } } },
+		oc_c = { chat_id = "oc_c", watermark = "c1", trigger_ids = {}, messages = {} },
+	} }
+	local after = context.continuation(value)
+	assert(after)
+	local evidence, watermarks = context.evidence(value, { after = after })
+	t.eq(#evidence, 1)
+	t.eq(evidence[1].chat_id, "oc_a")
+	t.eq(evidence[1].messages[1].message_id, "a2")
+	t.eq(watermarks.oc_a, "a2")
+	-- A chat with nothing new is not listed, so its old watermark stays.
+	t.eq(watermarks.oc_b, nil)
+end)
+
+t.test("a missing or dropped watermark refuses continuation", function()
+	t.eq(context.continuation({ id = "t", buckets = {
+		oc_a = { chat_id = "oc_a", trigger_ids = {}, messages = { { id = "a1", content = "new" } } },
+	} }), nil)
+	t.eq(context.continuation({ id = "t", buckets = {
+		oc_a = { chat_id = "oc_a", watermark = "gone", trigger_ids = {},
+			messages = { { id = "a1", content = "new" } } },
+	} }), nil)
+	local after = context.continuation({ id = "t", buckets = {} })
+	assert(after)
+	t.eq(next(after), nil)
+end)
+
+t.test("an unlocatable watermark resends the chat rather than dropping messages", function()
+	local value = { id = "t", buckets = {
+		oc_a = { chat_id = "oc_a", watermark = "gone", trigger_ids = {},
+			messages = { { id = "a1", content = "kept" } } },
+	} }
+	local evidence = context.evidence(value, { after = { oc_a = "gone" } })
+	t.eq(#evidence, 1)
+	t.eq(evidence[1].messages[1].message_id, "a1")
+end)
+
+t.test("a draft scope carries only the target chat and explicitly cited chats", function()
+	local value = { id = "t", buckets = {
+		oc_dm = { chat_id = "oc_dm", chat_name = "私聊", messages = { { id = "d1", content = "私聊标记" } }, trigger_ids = {} },
+		oc_b = { chat_id = "oc_b", chat_name = "B 群", messages = { { id = "b1", content = "B 标记" } }, trigger_ids = {} },
+		oc_a = { chat_id = "oc_a", chat_name = "A 群", messages = { { id = "a1", content = "A 标记" } }, trigger_ids = {} },
+	} }
+	local scope = context.draft_scope(value, { chat_id = "oc_b", cited_chat_ids = { "oc_a", "oc_missing", 3 } })
+	t.eq(#scope.chat_ids, 2)
+	t.eq(scope.chat_ids[1], "oc_b")
+	t.eq(scope.chat_ids[2], "oc_a")
+	t.eq(#scope.cited_chat_ids, 2)
+	t.eq(scope.cited_chat_ids[1], "oc_a")
+	t.eq(scope.cited_chat_ids[2], "oc_missing")
+	t.eq(#scope.evidence, 2)
+	t.eq(scope.evidence[1].chat_id, "oc_a")
+	t.eq(scope.evidence[2].chat_id, "oc_b")
+	local alone = context.draft_scope(value, { chat_id = "oc_b" })
+	t.eq(#alone.chat_ids, 1)
+	t.eq(#alone.evidence, 1)
+	t.eq(alone.evidence[1].chat_id, "oc_b")
+	t.eq(alone.cited_chat_ids[1], nil)
+	local none = context.draft_scope(value, nil)
+	t.eq(#none.chat_ids, 0)
+	t.eq(#none.evidence, 0)
+end)
+
 t.done()

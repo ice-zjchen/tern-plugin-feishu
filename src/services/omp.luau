@@ -14,12 +14,20 @@ local omp = {}
 local MAX_STEPS = 30
 
 -- What a turn is for, and which setting picks its model ("" keeps omp's default).
-export type Purpose = "analysis" | "chat" | "relevance" | "vision"
+export type Purpose = "analysis" | "chat" | "relevance" | "vision" | "cluster" | "draft"
 local MODEL_SETTING: { [string]: string } = {
 	analysis = "model_analysis",
 	chat = "model_chat",
 	relevance = "model_relevance",
+	-- The topicizer gets its own cheap model; drafting uses the default model.
+	cluster = "model_cluster",
 }
+
+-- A setting that older plugin versions do not define yet must not break analysis.
+local function setting(id: string): string
+	local ok, value = pcall(settings.get, id)
+	return if ok and type(value) == "string" then value else ""
+end
 
 export type Turn = {
 	prompt: string,
@@ -162,8 +170,11 @@ function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
 	notice(env.warning)
 	local system = turn.system_prompt or (if turn.purpose == "relevance" then prompts.render("context", "system")
 		elseif turn.purpose == "vision" then prompts.render("vision", "assess_system")
+		elseif turn.purpose == "cluster" then prompts.render("system", "cluster")
+		elseif turn.purpose == "draft" then prompts.render("draft", "system")
 		else prompts.render("system", "main"))
-	local model = if turn.purpose == "vision" then "" else settings.get(MODEL_SETTING[turn.purpose])
+	local key: string? = MODEL_SETTING[turn.purpose]
+	local model = if turn.purpose == "vision" then "" elseif key ~= nil then setting(key) else ""
 	local thinking = settings.get("thinking")
 	local command = stage.command(turn, env, launch.program(), system, model, thinking, tern.plugin.data)
 	local process_env = { PATH = launch.path() }

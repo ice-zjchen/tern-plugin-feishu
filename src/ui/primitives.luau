@@ -19,11 +19,12 @@ function primitives.line(spans: any, props: any?): any
 	return node
 end
 
-function primitives.folded(key: string, title: string, children: { any }): any
+-- `open` keeps a section expanded; a folded section starts closed.
+function primitives.folded(key: string, title: string, children: { any }, open: boolean?): any
 	local node = ui.section(title, children)
 	node.p = node.p or {}
 	node.p.key = key
-	node.p.collapsed = true
+	node.p.collapsed = not open
 	node.p.collapsible = true
 	return node
 end

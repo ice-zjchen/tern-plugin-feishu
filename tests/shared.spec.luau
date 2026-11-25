@@ -88,12 +88,21 @@ end)
 
 -- time: calendar days relative to `now`.
 t.test("time.format uses calendar days", function()
-	local now = os.time({ year = 2026, month = 11, day = 7, hour = 0, min = 30, sec = 0 })
+	local now = assert(time.parse("2026-11-07 00:30"))
 	t.eq((time.format("2026-11-07 00:10", now)), "00:10")
 	t.eq((time.format("2026-11-06 23:50", now)), "昨天 23:50")
 	t.eq((time.format("2026-10-01 09:00", now)), "10月1日 09:00")
 	t.eq((time.format("2025-10-01 09:00", now)), "2025年10月1日 09:00")
 	t.eq((time.format("garbage", now)), "garbage")
+end)
+
+t.test("history boundaries distinguish the two occurrences of a DST fall-back hour", function()
+	local first = assert(time.parse_iso("2026-11-01T01:30:00-04:00"))
+	local second = assert(time.parse_iso("2026-11-01T01:30:00-05:00"))
+	t.eq(second - first, 3600)
+	t.eq(time.iso_utc(second), "2026-11-01T06:30:00Z")
+	t.eq(time.parse_iso("2026-02-29T12:00:00Z"), nil)
+	t.eq(time.parse_iso("2024-02-29T08:00:00+08:00"), time.parse_iso("2024-02-29T00:00:00Z"))
 end)
 
 t.done()

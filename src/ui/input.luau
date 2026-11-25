@@ -7,6 +7,26 @@ local keymap = require("../shared/keymap")
 
 local input = {}
 
+-- Keep the filter cycle working even while core/views is being replaced.
+local FALLBACK_FILTERS = { "all", "mine", "ambient", "cross" }
+
+local function filter_ids(): { any }
+	local list = views.FILTERS
+	if list and #list > 0 then return list end
+	local ids = {}
+	for _, id in FALLBACK_FILTERS do table.insert(ids, { id = id }) end
+	return ids
+end
+
+local function cycle_filter(model: any): string?
+	local list = filter_ids()
+	local at = 1
+	for i, def in list do
+		if def.id == (model.filter or "all") then at = i end
+	end
+	return list[at % #list + 1].id
+end
+
 function input.event(model: any, ev: any): any
 	if model.dialog then
 		return if ev.ev == "action" and ev.act == "close-thread" then { type = "action", name = "close-thread" } else nil
@@ -24,11 +44,14 @@ function input.event(model: any, ev: any): any
 		local setting = type(ev.id) == "string" and string.match(ev.id, "%.f_([%w_]+)%.wrap%.c$")
 		if setting and schema.known(setting) then return { type = "focus", mode = "setting", setting = setting }
 		elseif ev.id == ids.COMMAND_ID then return { type = "focus", mode = "command" }
-		elseif ev.id == ids.DRAFT_ID then return { type = "focus", mode = "draft" } end
+		elseif ev.id == ids.DRAFT_ID then return { type = "focus", mode = "draft" }
+		elseif type(ev.id) == "string" then
+			local target = ids.target_of(ev.id)
+			if target then return { type = "focus", mode = "draft", target = target } end
+		end
 	end
 	return nil
 end
-
 
 function input.key(model: any, key: any): any
 	if model.dialog then return if key.name == "escape" then { type = "action", name = "close-thread" } else nil end
@@ -48,11 +71,15 @@ function input.key(model: any, key: any): any
 	elseif key.name == "down" or k == "j" then return { type = "move", direction = 1 }
 	elseif key.name == "up" or k == "k" then return { type = "move", direction = -1 }
 	elseif k == "/" then return { type = "focus", mode = "command" }
-	elseif (k == "6" or k == "7") and model.view ~= "bot" then
-		local source = if k == "6" then "mention" else "dm"
-		return { type = "action", name = "source", value = if model.source == source then "all" else source }
-	elseif string.match(k, "^[1-5]$") then
-		return { type = "action", name = "view", value = views.LIST[tonumber(k) :: number].id }
+	elseif k == "q" then
+		local filter = cycle_filter(model)
+		if filter then return { type = "action", name = "filter", value = filter } end
+	elseif k == "t" then
+		return { type = "action", name = "thread-view", value = if model.thread_view == "timeline" then "chat" else "timeline" }
+	end
+	local at = tonumber(k)
+	if at and at >= 1 and at <= #views.LIST and math.floor(at) == at then
+		return { type = "action", name = "view", value = views.LIST[at].id }
 	end
 	local action, value = keymap.action(k)
 	if not action then action, value = keymap.action(key.name) end

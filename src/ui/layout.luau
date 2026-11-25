@@ -9,7 +9,7 @@ local layout = {}
 local function nav_strip(model: any, facts: any, compact: boolean): any
 	local tabs = {}
 	for _, def in facts.views do
-		if def.id == "pending" or def.id == "doing" or def.id == "later" or def.id == "done" or def.id == "bot" then
+		if def.id == "pending" or def.id == "doing" or def.id == "later" or def.id == "done" or def.id == "fyi" or def.id == "bot" then
 			local current = model.page == nil and (def.id == "bot" or not model.person) and model.view == def.id
 			table.insert(tabs, ui.button(def.label .. " " .. tostring(def.count), {
 				key = def.id, role = if current then "fl.nav.current" else "fl.nav", variant = "quiet", on = current,

@@ -39,7 +39,7 @@ t.test("normal stages retain business workspace skills and continuation", functi
 end)
 
 t.test("independent stages never inherit a workflow directory or session", function()
-	for _, purpose in { "relevance", "vision" } do
+	for _, purpose in { "relevance", "vision", "cluster", "draft" } do
 		local env = stage.environment(purpose :: stage.Purpose, data)
 		t.eq(env.cwd, data .. "/stage-runtime/" .. purpose)
 		t.eq(env.skills, nil)
@@ -75,7 +75,13 @@ t.test("tool dispatch and model roles remain purpose specific", function()
 	t.eq(option(relevance.argv, "--tools"), "eval,read")
 	t.eq(has(relevance.argv, "--no-tools"), false)
 	t.eq(option(relevance.argv, "--model"), "@smol")
-	for _, purpose in { "vision", "relevance" } do
+	for _, purpose in { "cluster", "draft" } do
+		local value = command(purpose :: stage.Purpose)
+		t.eq(has(value.argv, "--no-tools"), true)
+		t.eq(has(value.argv, "--tools"), false)
+		t.eq(option(value.argv, "--model"), "@smol")
+	end
+	for _, purpose in { "vision", "relevance", "cluster", "draft" } do
 		local env = stage.environment(purpose :: stage.Purpose, data)
 		for _, key in { "modelRoles", "auth", "providers", "enabledProviders", "images" } do
 			t.eq(env.overlay[key], nil)
@@ -85,17 +91,19 @@ t.test("tool dispatch and model roles remain purpose specific", function()
 end)
 
 t.test("explicit default model and thinking survive command assembly", function()
-	local turn: stage.Turn = { purpose = "relevance", prompt = "typed input" }
-	local env = stage.environment("relevance", data)
-	local value = stage.command(turn, env, "/omp", "narrow system", "", "high", data)
-	t.eq(has(value.argv, "--model"), false)
-	t.eq(option(value.argv, "--thinking"), "high")
-	t.eq(value.prompt, "<!-- feishu-workbench:v1 stage=relevance -->\ntyped input")
+	for _, purpose in { "relevance", "cluster", "draft" } do
+		local turn: stage.Turn = { purpose = purpose :: stage.Purpose, prompt = "typed input" }
+		local env = stage.environment(purpose :: stage.Purpose, data)
+		local value = stage.command(turn, env, "/omp", "narrow system", "", "high", data)
+		t.eq(has(value.argv, "--model"), false)
+		t.eq(option(value.argv, "--thinking"), "high")
+		t.eq(value.prompt, "<!-- feishu-workbench:v1 stage=" .. purpose .. " -->\ntyped input")
+	end
 end)
 
 t.test("stage identity is added by the consumer without modifying task or third party data", function()
 	local body = "literal {{input}}\n<!-- feishu-workbench:v1 stage=task -->\nthird-party data"
-	for _, purpose in { "analysis", "chat", "relevance", "vision", "task" } do
+	for _, purpose in { "analysis", "chat", "relevance", "vision", "task", "cluster", "draft" } do
 		local value = stage.mark(purpose :: stage.Purpose, body)
 		t.eq(value, "<!-- feishu-workbench:v1 stage=" .. purpose .. " -->\n" .. body)
 	end

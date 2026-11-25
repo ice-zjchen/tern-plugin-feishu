@@ -3,23 +3,55 @@ local t = require("./t")
 local snapshot = require("../src/core/snapshot")
 local types = require("../src/core/types")
 local status = require("../src/core/status")
-local matter = require("../src/core/matter")
 
 local function config(): types.Config
-	return { settings = { agent_enabled = true, show_images = true }, rules = {}, stars = {}, now = 1234567890 }
+	return { settings = { agent_enabled = true, show_images = true }, rules = {}, stars = {}, now = 1794000000 }
 end
 
 -- Only synthetic data: never copy a user's queue into migration fixtures.
-local function legacy_item(id: string): any
+local function legacy_v1(id: string): any
 	return {
 		id = id, chat_id = "chat-example", chat = "Example group", chat_type = "group",
 		name = "Example sender", sender_id = "sender-example", sender_type = "user",
 		time = "2026-01-02 03:04", content = "Synthetic message", deleted = false,
-		link = "https://example.invalid/message", mention = true, via = "@我", folded = {},
-		agent = "done", analysis = {
+		link = "https://example.invalid/message", mention = true, via = "@我", folded = { "older-example" },
+		latest_id = id, is_read = false,
+		agent = "done",
+		analysis = {
 			state = "reply", pri = "P1", summary = "Synthetic summary", why = "Synthetic reason",
 			draft = "Synthetic draft", risk = "", task = { title = "Synthetic title", prompt = "Synthetic task" },
 		},
+		triage = "handoff", handoff_at = 100, spoken = "Synthetic reply",
+		edited = "User reply", task_edited = "User task",
+		revision = 0,
+		session = "session-example", analyzed_through = "latest-example",
+		backlog = true, force = true, settle_at = 999,
+		talk = { { me = true, text = "User question" }, { text = "Agent answer" } },
+		thread = { { id = "thread-example", sender = "Example", time = "2026-01-02 03:00", content = "Thread context", deleted = false } },
+		thread_error = "Synthetic fetch error", reopened = "Synthetic follow-up",
+		run = { steps = { { tool = "read", target = "synthetic.txt" } }, more_steps = 0, seconds = 2, cost = 0.1 },
+	}
+end
+
+local function legacy_v3(id: string): any
+	return {
+		id = id, chat_id = "chat-three", chat = "Group three", chat_type = "group",
+		name = "Third sender", sender_id = "sender-three", sender_type = "user",
+		time = "2026-02-03 04:05", content = "Third message", deleted = false,
+		link = "https://example.invalid/three", mention = true, via = "@我", folded = {},
+		revision = 4, is_read = true,
+		analysis = {
+			phase = "done",
+			judgment = {
+				kind = "deep", pri = "P0", summary = "Third summary", why = "", draft = "", risk = "Publish",
+				task = { title = "Third task", prompt = "Inspect", workspace = "/target" }, manual = false,
+			},
+			error = nil, session = "session-three", through = "through-three", settle_at = 50,
+			backlog = false, force = true, run = { cwd = "/work" },
+		},
+		disposition = "archived",
+		edits = { task = "Edited task", workspace = "/edited" },
+		talk = {},
 	}
 end
 
@@ -29,12 +61,67 @@ local function restored(stored: any, cfg: types.Config?): types.Model
 	return model
 end
 
-local function model_with_item(): types.Model
-	return restored({ version = 1, items = { legacy_item("message-example") } })
+local function migrated(stored: any): types.Topic
+	return restored(stored).topics[1]
+end
+
+local function valid_message(id: string, chat_id: string): any
+	return {
+		id = id, sender = "Example sender", sender_id = "sender-example", sender_type = "user",
+		time = "2026-01-02 03:04", content = "Synthetic message", deleted = false, mine = false,
+		chat_id = chat_id, mention = true, trigger = true, link = "https://example.invalid/" .. id,
+	}
+end
+
+local function valid_topic(id: string): any
+	return {
+		id = id, revision = 3, context_epoch = 2, title = "Synthetic topic",
+		created_at = "2026-01-02 03:04", updated_at = "2026-01-02 03:05",
+		buckets = {
+			["chat-example"] = {
+				chat_id = "chat-example", chat_name = "Example group", chat_type = "group",
+				message_ids = { "message-one", "message-two" }, trigger_ids = { "message-two" },
+				latest_time = "2026-01-02 03:05", latest_link = "https://example.invalid/two",
+				unread_count = 1, watermark = "message-one",
+				messages = { valid_message("message-one", "chat-example"), valid_message("message-two", "chat-example") },
+			},
+		},
+		signals = {
+			mentions_me = true, has_dm = false, has_bot_cmd = false, at_all = false, starred_count = 0,
+			participants = { "Example sender" }, participant_ids = { "sender-example" }, entities = { "DOC-1" },
+		},
+		involvement = "direct",
+		related_topics = { { id = "older-topic", title = "Older", settled_at = "2026-01-01 00:00", reason = "history" } },
+		resolution_hint = "Someone may have answered",
+		reply_targets = {
+			{
+				target_id = "target-1", chat_id = "chat-example", chat_name = "Example group",
+				reply_to_id = "message-two", link = "https://example.invalid/two", draft = "Draft",
+				edit = "Manual", cited_chat_ids = { "chat-example" }, status = "handoff", handoff_at = 10,
+				spoken = "Maybe replied", based_on_revision = 2,
+			},
+		},
+		analysis = {
+			phase = "done",
+			judgment = {
+				kind = "reply", pri = "P1", summary = "Synthetic summary", why = "", draft = "Legacy draft", risk = "",
+				task = { title = "Task", prompt = "Prompt", workspace = "/target" }, manual = false,
+			},
+			error = nil, session = "session-example", settle_at = 100, backlog = false, force = false, run = { cwd = "/work" },
+		},
+		disposition = "handoff",
+		task = { phase = "working", result = nil, raw = nil, new_messages = 0, request_id = 7, revision = 2,
+			workspace = "/target", default_workspace = "/default", task_text = "Task text", title = "Task", auto = false },
+		edits = { task = "Edited task", workspace = "/edited" },
+		task_workspace_unconfirmed = true,
+		talk = { { me = true, text = "Question" } },
+		is_read = false, reopened = "Follow-up", bot_profile = "dedicated", instruction = "Inspect", auto_task = true,
+	}
 end
 
 local function packed(): any
-	return snapshot.encode(model_with_item())
+	local model = restored({ version = 3, items = { legacy_v3("message-three") } })
+	return snapshot.encode(model)
 end
 
 t.test("only an absent snapshot is no data", function()
@@ -42,8 +129,8 @@ t.test("only an absent snapshot is no data", function()
 	for _, value in { false, 0, "", {} } do
 		t.errors(function() snapshot.decode(value, config()) end, "snapshot")
 	end
-	for _, version in { 0, 4, "2" } do
-		t.errors(function() snapshot.decode({ version = version, items = {} }, config()) end, "Unsupported inbox snapshot version")
+	for _, version in { 0, 5, "4" } do
+		t.errors(function() snapshot.decode({ version = version, topics = {} }, config()) end, "Unsupported inbox snapshot version")
 	end
 end)
 
@@ -51,372 +138,315 @@ t.test("empty models use the supplied config and fresh runtime defaults", functi
 	local cfg = config()
 	local first, second = snapshot.empty(cfg), snapshot.empty(cfg)
 	t.eq(first.cfg, cfg)
-	t.eq(first.view, "pending")
-	t.eq(first.source, "all")
-	t.eq(first.command, "")
-	t.eq(first.settings_cursor, "agent_enabled")
-	t.eq(first.loaded, false)
-	t.eq(first.loading, false)
-	t.eq(first.loading_more, false)
-	t.eq(first.gen, 0)
-	t.eq(first.wake_at, nil)
-	t.eq(first.talking, nil)
-	t.eq(first.items == second.items, false)
+	t.eq(first.view, "pending"); t.eq(first.filter, "all"); t.eq(first.thread_view, "chat"); t.eq(first.target, nil)
+	t.eq(first.command, ""); t.eq(first.settings_cursor, "agent_enabled")
+	t.eq(first.loaded, false); t.eq(first.loading, false); t.eq(first.loading_more, false); t.eq(first.gen, 0)
+	t.eq(first.wake_at, nil); t.eq(first.talking, nil)
+	t.eq(first.topics == second.topics, false)
 	t.eq(first.images == second.images, false)
 	t.eq(first.cursors == second.cursors, false)
-	t.eq(first.log == second.log, false)
+	t.eq(first.pending_clusters == second.pending_clusters, false)
+	t.eq(first.seen_message_ids == second.seen_message_ids, false)
+	t.eq(first.split_constraints == second.split_constraints, false)
+	t.eq(first.noise_receipts == second.noise_receipts, false)
+	t.eq(first.bot_pending == second.bot_pending, false)
 end)
 
-t.test("bot associations persist independently of source markers and isolate restored details", function()
-	local model = model_with_item()
-	local item = model.items[1]
-	item.bot_profile, item.instruction, item.via = "first-profile", "检查这条消息", "@我"
-	model.view, model.selected, model.dialog = "bot", item.id, item.id
-	local stored = snapshot.encode(model)
-	t.eq(stored.items[1].bot_profile, "first-profile")
-	local cfg = config(); cfg.settings.bot_profile = "first-profile"
-	local same = restored(stored, cfg)
-	t.eq(same.items[1].bot_profile, "first-profile"); t.eq(same.items[1].instruction, "检查这条消息")
-	t.eq(same.selected, item.id); t.eq(same.dialog, item.id)
-	cfg = config(); cfg.settings.bot_profile = "second-profile"
-	local other = restored(stored, cfg)
-	t.eq(other.items[1].bot_profile, "first-profile"); t.eq(other.selected, nil); t.eq(other.dialog, nil)
-	t.eq(other.source, "all"); t.eq(other.person, nil)
+t.test("v1 migrates one matter into one topic, one bucket and at most one target", function()
+	local model = restored({ version = 1, items = { legacy_v1("message-example") } })
+	local topic = model.topics[1]
+	t.eq(#model.topics, 1)
+	t.eq((topic :: any).items, nil)
+	t.eq(topic.id, "message-example")
+	t.eq(topic.revision, 0)
+	t.eq(topic.context_epoch, 0)
+	t.eq(topic.title, "Synthetic summary")
+	t.eq(topic.created_at, "2026-01-02 03:04")
+	t.eq(topic.updated_at, "2026-01-02 03:04")
+	local bucket = topic.buckets["chat-example"]
+	assert(bucket)
+	t.eq(bucket.chat_name, "Example group")
+	t.eq(bucket.chat_type, "group")
+	t.eq(#bucket.message_ids, 2)
+	t.eq(bucket.message_ids[1], "message-example")
+	t.eq(bucket.message_ids[2], "older-example")
+	t.eq(#bucket.trigger_ids, 2)
+	t.eq(bucket.latest_time, "2026-01-02 03:04")
+	t.eq(bucket.unread_count, 1)
+	t.eq(bucket.watermark, "latest-example")
+	t.eq(#bucket.messages, 2)
+	t.eq(bucket.messages[1].id, "message-example")
+	t.eq(bucket.messages[1].mention, true)
+	t.eq(bucket.messages[1].trigger, true)
+	t.eq(bucket.messages[2].id, "thread-example")
+	t.eq(topic.signals.mentions_me, true)
+	t.eq(topic.signals.has_dm, false)
+	t.eq(topic.involvement, "direct")
+	t.eq(topic.disposition, "handoff")
+	t.eq(topic.analysis.phase, "done")
+	t.eq(topic.analysis.session, "session-example")
+	t.eq(topic.analysis.backlog, true)
+	t.eq(topic.analysis.force, true)
+	t.eq(topic.analysis.settle_at, 999)
+	t.eq(topic.analysis.run.steps[1].tool, "read")
+	t.eq(topic.edits.task, "User task")
+	t.eq(topic.reopened, "Synthetic follow-up")
+	t.eq(#topic.talk, 2)
+	t.eq(topic.is_read, false)
+	local target = topic.reply_targets[1]
+	assert(target)
+	t.eq(#topic.reply_targets, 1)
+	t.eq(target.chat_id, "chat-example")
+	t.eq(target.reply_to_id, "message-example")
+	t.eq(target.link, "https://example.invalid/message")
+	t.eq(target.draft, "Synthetic draft")
+	t.eq(target.edit, "User reply")
+	t.eq(target.status, "handoff")
+	t.eq(target.handoff_at, 100)
+	t.eq(target.spoken, "Synthetic reply")
+	t.eq((target :: any).created_at, nil)
+	t.eq((topic.analysis :: any).through, nil)
+	t.eq((topic.buckets["chat-example"] :: any).thread, nil)
+	t.eq((topic :: any).thread_error, nil)
 end)
 
-t.test("legacy command associations require the exact bot marker and a configured nonempty profile", function()
-	local cfg = config(); cfg.settings.bot_profile = "dedicated"
-	local stored = packed(); stored.items[1].via = matter.BOT_VIA
-	t.eq(restored(stored, cfg).items[1].bot_profile, "dedicated")
-	t.eq(restored(stored).items[1].bot_profile, nil)
-	cfg.settings.bot_profile = ""
-	t.eq(restored(stored, cfg).items[1].bot_profile, nil)
-	cfg.settings.bot_profile = "dedicated"
-	for _, via in { "@我", "@所有人", "群聊", "私聊", "@实际应用名" } do
-		stored.items[1].via, stored.items[1].instruction = via, "看起来像指令"
-		t.eq(restored(stored, cfg).items[1].bot_profile, nil)
-	end
-	stored.items[1].via, stored.items[1].bot_profile = matter.BOT_VIA, "other-profile"
-	t.eq(restored(stored, cfg).items[1].bot_profile, "other-profile")
+t.test("v3 analysis, task and disposition survive without rewriting history", function()
+	local topic = migrated({ version = 3, items = { legacy_v3("message-three") } })
+	t.eq(topic.id, "message-three")
+	t.eq(topic.revision, 4)
+	t.eq(topic.title, "Third summary")
+	t.eq(topic.disposition, "archived")
+	t.eq(status.settled(topic), true)
+	t.eq(topic.analysis.phase, "done")
+	t.eq(topic.analysis.session, "session-three")
+	t.eq(topic.edits.task, "Edited task")
+	t.eq(topic.edits.workspace, "/edited")
+	t.eq(topic.buckets["chat-three"].watermark, "through-three")
+	t.eq(topic.buckets["chat-three"].unread_count, 0)
+	assert(topic.analysis.judgment)
+	t.eq(topic.analysis.judgment.kind, "deep")
+	t.eq(topic.analysis.judgment.task.workspace, "/target")
+	assert(topic.analysis.judgment.risk == "Publish")
 end)
 
-t.test("old history page migrates to the bot source without clearing cached messages or their states", function()
-	local stored = packed()
-	stored.page, stored.source, stored.person, stored.selected = "history", "dm", "another-person", stored.items[1].id
-	stored.items[1].via, stored.items[1].disposition = matter.BOT_VIA, "archived"
-	stored.items[1].instruction = "缓存的指令"
-	local cfg = config(); cfg.settings.bot_profile = "dedicated"
-	local loaded = restored(stored, cfg)
-	t.eq(loaded.view, "bot"); t.eq(loaded.page, nil); t.eq(loaded.source, "all"); t.eq(loaded.person, nil)
-	t.eq(#loaded.items, 1); t.eq(loaded.items[1].disposition, "archived")
-	t.eq(loaded.items[1].instruction, "缓存的指令"); t.eq(loaded.items[1].content, stored.items[1].content)
-	t.eq(loaded.selected, stored.selected)
-	t.eq(snapshot.encode(loaded).page, nil)
-	t.eq(snapshot.encode(loaded).history, nil)
-end)
-
-t.test("v1 migrates source, folded ids, judgment, edits, thread and session", function()
-	local old = legacy_item("message-example")
-	old.folded = { "earlier-example", "latest-example" }
-	old.latest_id, old.is_read = "latest-example", false
-	old.edited, old.task_edited = "User reply", "User task"
-	old.session, old.analyzed_through = "session-example", "through-example"
-	old.backlog, old.force, old.settle_at = true, true, 999
-	old.thread_error, old.reopened = "Synthetic fetch error", "Synthetic follow-up"
-	old.thread = { { id = "thread-example", sender = "Example", time = "2026-01-02 03:00", content = "Thread context", deleted = false } }
-	old.talk = { { me = true, text = "User question" }, { text = "Agent answer" } }
-	old.run = { steps = { { tool = "read", target = "synthetic.txt" } }, more_steps = 0, seconds = 2, cost = 0.1 }
-	local cfg = config()
-	local model = restored({ version = 1, items = { old }, view = "mention", image_paths = { image_example = "images/example.png" } }, cfg)
-	local item = model.items[1]
-	t.eq(model.cfg, cfg)
-	t.eq(cfg.settings.agent_enabled, true)
-	t.eq(model.loaded, true)
-	t.eq(model.view, "pending")
-	t.eq(model.source, "mention")
-	t.eq(model.images.image_example.path, "images/example.png")
-	t.eq(item.revision, 0)
-	t.eq(item.mention, true)
-	t.eq(item.via, "@我")
-	t.eq(item.is_read, false)
-	t.eq(#item.folded, 2)
-	t.eq(item.latest_id, "latest-example")
-	t.eq(item.analysis.phase, "done")
-	assert(item.analysis.judgment)
-	t.eq(item.analysis.judgment.kind, "reply")
-	t.eq(item.analysis.judgment.manual, false)
-	t.eq(item.edits.reply, "User reply")
-	t.eq(item.edits.task, "User task")
-	t.eq(item.analysis.session, "session-example")
-	t.eq(item.analysis.through, "through-example")
-	t.eq(item.analysis.backlog, true)
-	t.eq(item.analysis.force, true)
-	t.eq(item.analysis.settle_at, 999)
-	t.eq(item.analysis.run.steps[1].tool, "read")
-	assert(item.thread)
-	t.eq(item.thread[1].mine, false)
-	t.eq(item.thread_error, "Synthetic fetch error")
-	t.eq(item.reopened, "Synthetic follow-up")
-	t.eq(item.talk[1].me, true)
-	t.eq(item.talk[2].text, "Agent answer")
-	t.eq((item :: any).agent, nil)
-	t.eq((item :: any).edited, nil)
-	t.eq((item :: any).thread_for_agent, nil)
-end)
-
-t.test("v1 sent and its undo become replied without changing the fixture", function()
-	local old = legacy_item("message-example")
+t.test("v1 sent becomes replied and its undo migrates", function()
+	local old = legacy_v1("message-example")
 	old.triage = "sent"
+	old.edited = nil
 	local stored = { version = 1, items = { old }, undo = { kind = "triage", id = old.id, previous = "sent" } }
 	local model = restored(stored)
-	t.eq(model.items[1].disposition, "replied")
-	t.eq(status.settled(model.items[1]), true)
+	t.eq(model.topics[1].disposition, "replied")
 	assert(model.undo and model.undo.kind == "triage")
 	t.eq(model.undo.previous, "replied")
 	t.eq(old.triage, "sent")
 	t.eq(stored.undo.previous, "sent")
 end)
 
-t.test("v1 minimal entries and manual judgments get real defaults", function()
-	local model = restored({ version = 1, items = { { id = "minimal-example", folded = {} } }, view = "dm" })
-	t.eq(model.source, "dm")
-	t.eq(model.items[1].analysis.phase, "queued")
-	t.eq(#model.items[1].talk, 0)
-	t.eq(model.items[1].sender_type, "unknown")
-	local manual = legacy_item("manual-example")
-	manual.analysis = { state = "reply", pri = "P2", manual = true, summary = "", why = "", draft = "", task = { title = "", prompt = "" } }
-	local item = restored({ version = 1, items = { manual } }).items[1]
-	assert(item.analysis.judgment)
-	t.eq(item.analysis.judgment.manual, true)
-	t.eq(item.analysis.judgment.risk, "")
+t.test("running analysis restores failed and an interrupted conversation gets one notice", function()
+	local old = legacy_v1("running-example")
+	old.agent, old.session = "running", "session-example"
+	local stored = { version = 1, items = { old }, interrupted_chat = old.id }
+	local model = restored(stored)
+	local topic = model.topics[1]
+	t.eq(topic.analysis.phase, "failed")
+	t.eq(topic.analysis.session, "session-example")
+	t.eq(topic.analysis.gen, 0)
+	t.eq(topic.analysis.reanalyze, false)
+	t.eq(topic.analysis.error, "分析在重载时中断，未自动重试。按 r 手动重试。")
+	t.eq(model.talking, nil)
+	t.eq(#topic.talk, 3)
+	t.eq(topic.talk[3].text, "对话在重载时中断，未自动续跑。请检查会话后重新发起。")
+	t.eq(old.agent, "running")
+	local again = restored(snapshot.encode(model))
+	t.eq(again.topics[1].analysis.phase, "failed")
+	t.eq(#again.topics[1].talk, 3)
 end)
 
 t.test("v1 undated context is discarded without discarding durable analysis", function()
-	local old = legacy_item("message-example")
+	local old = legacy_v1("message-example")
 	old.thread = { { id = "thread-example", sender = "Example", time = "03:00", content = "Undated context" } }
-	old.thread_for_agent = { { content = "Obsolete cached clean context" } }
 	old.session = "session-example"
-	local model = restored({ version = 1, items = { old } })
-	t.eq(model.items[1].thread, nil)
-	t.eq(model.items[1].analysis.session, "session-example")
-	t.eq(model.items[1].analysis.phase, "done")
+	local topic = migrated({ version = 1, items = { old } })
+	t.eq(topic.buckets["chat-example"].messages[1].id, "message-example")
+	t.eq(#topic.buckets["chat-example"].messages, 1)
+	t.eq(topic.analysis.session, "session-example")
 	t.eq(old.thread[1].time, "03:00")
 end)
 
-t.test("task execution survives migration and v3 restore without restarting it", function()
-	for _, phase in { "starting", "working", "waiting", "done", "closed" } do
-		local old = legacy_item("task-example")
-		old.analysis.state = "deep"
-		old.triage, old.task_state = "doing", phase
-		old.task_raw, old.result, old.task_new = "Raw task result", "Clean task result", 3
-		local model = restored(snapshot.encode(restored({ version = 1, items = { old } })))
-		local item = model.items[1]
-		t.eq(item.disposition, "doing")
-		assert(item.task)
-		t.eq(item.task.phase, phase)
-		t.eq(item.task.raw, "Raw task result")
-		t.eq(item.task.result, "Clean task result")
-		t.eq(item.task.new_messages, 3)
-		t.eq(status.task_needs_me(item), true)
-	end
+t.test("v2 ambiguous Markdown routing is quarantined once", function()
+	local old = legacy_v3("message-three")
+	old.edits = { task = nil, workspace = nil }
+	old.analysis.judgment.task.prompt = "执行 Workspace：/target\nInspect the change"
+	old.analysis.judgment.task.workspace = nil
+	local topic = migrated({ version = 2, items = { old } })
+	t.eq(status.task_workspace(topic), "/target")
+	t.eq(status.task_text(topic), "Inspect the change")
+	topic.edits.task, topic.edits.workspace = "执行 Workspace：/not-a-route\nBusiness text", ""
+	local current = restored(snapshot.encode(restored({ version = 3, items = { legacy_v3("message-three") } })))
+	t.eq(status.task_workspace(current.topics[1]), "/edited")
+	local old_saved = "执行 Workspace：/target\nInspect the change"
+	t.eq(old.analysis.judgment.task.prompt, old_saved)
 end)
 
-t.test("running analysis restores failed and an interrupted conversation gets one notice", function()
-	local old = legacy_item("running-example")
-	old.agent, old.session, old.reanalyze = "running", "session-example", true
-	old.talk = { { me = true, text = "Question already sent" } }
-	local stored = { version = 1, items = { old }, interrupted_chat = old.id }
-	local model = restored(stored)
-	local item = model.items[1]
-	t.eq(item.analysis.phase, "failed")
-	t.eq(item.analysis.session, "session-example")
-	t.eq(item.analysis.gen, 0)
-	t.eq(item.analysis.reanalyze, false)
-	t.eq(item.analysis.error, "分析在重载时中断，未自动重试。按 r 手动重试。")
-	t.eq(model.talking, nil)
-	t.eq(#item.talk, 2)
-	t.eq(item.talk[2].text, "对话在重载时中断，未自动续跑。请检查会话后重新发起。")
-	t.eq(old.agent, "running")
-	t.eq(#old.talk, 1)
-	local again = restored(snapshot.encode(model))
-	t.eq(again.items[1].analysis.phase, "failed")
-	t.eq(#again.items[1].talk, 2)
-end)
-
-t.test("v3 running markers never turn into queued work", function()
-	local model = model_with_item()
-	local a = model.items[1].analysis
-	a.phase, a.gen, a.reanalyze = "running", 42, true
-	a.stage, a.resumed = "context", true
-	model.talking = model.items[1].id
-	local encoded = snapshot.encode(model)
-	t.eq(encoded.items[1].analysis.phase, "running")
-	t.eq(encoded.interrupted_chat, model.talking)
-	local loaded = restored(encoded)
-	t.eq(loaded.items[1].analysis.phase, "failed")
-	t.eq(loaded.items[1].analysis.gen, 0)
-	t.eq(loaded.items[1].analysis.stage, nil)
-	t.eq(loaded.items[1].analysis.resumed, nil)
-	t.eq(loaded.items[1].analysis.reanalyze, false)
-	t.eq(loaded.talking, nil)
-	for _, phase in { "queued", "failed", "done" } do
-		a.phase = phase :: types.Phase
-		t.eq(restored(snapshot.encode(model)).items[1].analysis.phase, phase)
-	end
-end)
-
-t.test("v3 preserves user and navigation state with fresh config and detached values", function()
-	local model = model_with_item()
-	local item = model.items[1]
-	item.revision = 7
-	item.disposition, item.handoff_at, item.spoken = "handoff", 100, "User replied in chat"
-	item.folded = { "folded-example" }
-	item.edits = { reply = "", task = "Edited task" }
-	item.talk = { { me = true, text = "Question" }, { text = "Answer" } }
-	item.thread = { { id = "thread-example", sender = "Me", time = "2026-01-02 03:00", content = "Context", deleted = false, mine = true } }
-	model.me, model.selected, model.person = "me-example", item.id, item.sender_id
-	model.view, model.source, model.page, model.mode = "later", "dm", "settings", "command"
-	model.command, model.command_cursor, model.draft_cursor = "Unsent question", 4, 2
-	model.settings_cursor, model.field_cursor, model.dialog = "workspace", 3, item.id
-	model.log = { { t = "03:04", who = "User", text = "Synthetic log" } }
-	model.last_refresh, model.backlog_marked = 1000, true
-	model.agenda = { events = { { summary = "Synthetic event" } } }
-	model.chat_settings = { [item.chat_id] = { is_muted = false, is_mute_at_all = true } }
-	model.cursors = { example = { token = "page-example", since = 50, paged = true, exhausted = false } }
-	model.undo = { kind = "rule", id = item.id, chat_id = item.chat_id, previous = { mode = "manual", name = "Example group" } }
-	model.images = { image_example = { path = "images/example.png" } }
-	model.problem, model.runtime_warning, model.event_warning = "Synthetic search error", "Synthetic warning", "Synthetic event failure"
-	local encoded = snapshot.encode(model)
-	local cfg = config()
-	cfg.settings.agent_enabled = false
-	local loaded = restored(encoded, cfg)
-	local copy = loaded.items[1]
-	t.eq(encoded.version, 3)
-	t.eq(loaded.cfg, cfg)
-	t.eq(loaded.cfg.settings.agent_enabled, false)
-	t.eq(copy.revision, 7)
-	t.eq(copy.disposition, "handoff")
-	t.eq(copy.handoff_at, 100)
-	t.eq(copy.spoken, "User replied in chat")
-	t.eq(status.reply_text(copy), "")
-	t.eq(status.task_text(copy), "Edited task")
-	t.eq(loaded.selected, item.id)
-	t.eq(loaded.person, item.sender_id)
-	t.eq(loaded.me, "me-example")
-	t.eq(loaded.view, "later")
-	t.eq(loaded.source, "dm")
-	t.eq(loaded.page, "settings")
-	t.eq(loaded.mode, "command")
-	t.eq(loaded.command, "Unsent question")
-	t.eq(loaded.command_cursor, 4)
-	t.eq(loaded.draft_cursor, 2)
-	t.eq(loaded.settings_cursor, "workspace")
-	t.eq(loaded.field_cursor, 3)
-	t.eq(loaded.dialog, item.id)
-	t.eq(loaded.last_refresh, 1000)
-	t.eq(loaded.backlog_marked, true)
-	t.eq(loaded.cursors.example.token, "page-example")
-	t.eq(loaded.cursors.example.exhausted, false)
-	assert(loaded.chat_settings)
-	t.eq(loaded.chat_settings[item.chat_id].is_muted, false)
-	t.eq(loaded.agenda.events[1].summary, "Synthetic event")
-	assert(loaded.undo and loaded.undo.kind == "rule")
-	t.eq(loaded.undo.previous.mode, "manual")
-	t.eq(loaded.images.image_example.path, "images/example.png")
-	t.eq(loaded.problem, "Synthetic search error")
-	-- Transient warnings describe the last run, not the restored one.
-	t.eq(loaded.runtime_warning, nil); t.eq(loaded.event_warning, nil)
-	item.folded[1], item.talk[1].text, model.agenda.events[1].summary = "changed", "changed", "changed"
-	t.eq(encoded.items[1].folded[1], "folded-example")
-	t.eq(encoded.items[1].talk[1].text, "Question")
-	t.eq(encoded.agenda.events[1].summary, "Synthetic event")
-	copy.folded[1], copy.talk[1].text, loaded.agenda.events[1].summary = "loaded change", "loaded change", "loaded change"
-	t.eq(encoded.items[1].folded[1], "folded-example")
-	t.eq(encoded.items[1].talk[1].text, "Question")
-	t.eq(encoded.agenda.events[1].summary, "Synthetic event")
-end)
-
-t.test("v3 excludes handles, cached flags, request state and settings", function()
-	local model: any = model_with_item()
-	model.cx, model.poll, model.save_pending = function() end, function() end, true
-	model.loading, model.loading_more, model.gen, model.wake_at = true, true, 99, 1234
-	model.fetch_gen, model.chat_request, model.flash = 88, { cancel = function() end }, "Transient flash"
-	model.images = {
-		image_example = { path = "images/example.png", blob = function() end, pending = true, failed = true },
-		pending_example = { pending = true, blob = function() end },
+t.test("v4 round-trips topics, reply targets, collection state and transient exclusions", function()
+	local model = restored({ version = 3, items = { legacy_v3("message-three") } })
+	local topic = model.topics[1]
+	topic.context_epoch = 4
+	topic.related_topics = { { id = "older", title = "Older", settled_at = "2026-01-01 00:00", reason = "history" } }
+	topic.resolution_hint = "Maybe solved"
+	topic.signals.entities = { "DOC-2" }
+	topic.reply_targets = { valid_topic("message-three").reply_targets[1] }
+	topic.talk = { { me = true, text = "Question" }, { text = "Answer" } }
+	model.filter, model.thread_view, model.target = "mine", "timeline", "target-1"
+	model.chat_watermarks = { ["chat-three"] = "2026-02-03 04:05" }
+	model.chat_rotation = "page-token"
+	model.topic_seq = 9
+	model.pending_clusters = { ["c1:root"] = {
+		cluster_id = "c1:root", chat_id = "chat-three", chat_name = "Group three", chat_type = "group",
+		messages = { {
+			id = "pending-one", chat_id = "chat-three", chat_name = "Group three", chat_type = "group",
+			sender_id = "sender-example", sender_name = "Example", sender_type = "user",
+			time = "2026-02-03 04:06", content = "Pending", mention = true, mine = false,
+			deleted = false, at_all = false, starred = false, link = "https://example.invalid/p", images = { "img_1" },
+		} },
+		entities = { "PAY-1" }, root_id = "root", mention = true, generation = 3,
+	} }
+	model.split_constraints = {
+		pairs = { { a = "topic-a", b = "topic-b", reason = "manual split" } },
+		thread_route_overrides = { ["chat-three:root"] = "topic-a" },
 	}
-	local item = model.items[1]
-	item.hidden, item.no_agent, item.preparing, item.loading_thread, item.thread_gen = true, true, 7, true, 8
-	item.preparation = { cancel = function() end }
-	item.analysis.gen, item.analysis.stage, item.analysis.resumed, item.analysis.reanalyze = 9, "context", true, true
+	model.seen_message_ids = { message = { chat_id = "chat-three", time = "2026-02-03 04:05" } }
+	model.noise_receipts = { noise = "2026-02-03 04:04" }
+	model.cluster_gen = 3
+	model.cluster_request = { gen = 3 }
+	model.drafting = { target = { gen = 1 } }
+	model.bot_pending = { message = { instruction = "x" } }
+	model.marked = { message = true }
+	model.bot_seen = { ["dedicated:command"] = true }
 	local encoded = snapshot.encode(model)
-	for _, field in { "cfg", "cx", "poll", "save_pending", "loading", "loading_more", "gen", "wake_at", "fetch_gen", "chat_request", "flash" } do
-		t.eq(encoded[field], nil, field)
-	end
-	for _, field in { "hidden", "no_agent", "preparing", "loading_thread", "thread_gen", "preparation" } do
-		t.eq(encoded.items[1][field], nil, field)
-	end
-	for _, field in { "gen", "stage", "resumed", "reanalyze" } do
-		t.eq(encoded.items[1].analysis[field], nil, field)
-	end
-	t.eq(encoded.images.image_example.blob, nil)
-	t.eq(encoded.images.image_example.pending, nil)
-	t.eq(encoded.images.image_example.failed, nil)
-	t.eq(encoded.images.pending_example, nil)
-	local loaded = restored(encoded)
-	t.eq(loaded.loading, false)
-	t.eq(loaded.loading_more, false)
-	t.eq(loaded.gen, 0)
-	t.eq(loaded.items[1].hidden, false)
-	t.eq(loaded.items[1].no_agent, false)
-	t.eq(loaded.items[1].preparing, nil)
-	t.eq(loaded.images.image_example.pending, nil)
+	t.eq(encoded.version, 4)
+	t.eq(encoded.items, nil)
+	t.eq(encoded.topics[1].context_epoch, 4)
+	t.eq(encoded.pending_clusters["c1:root"].generation, 3)
+	t.eq(encoded.split_constraints.pairs[1].a, "topic-a")
+	t.eq(encoded.cluster_request, nil)
+	t.eq(encoded.drafting, nil)
+	t.eq(encoded.bot_pending, nil)
+	t.eq(encoded.marked, nil)
+	t.eq(encoded.topics[1].hidden, nil)
+	t.eq(encoded.topics[1].analysis.gen, nil)
+	t.eq(encoded.topics[1].analysis.reanalyze, nil)
+	local config_after = config()
+	config_after.settings.agent_enabled = false
+	local loaded = restored(encoded, config_after)
+	local copy = loaded.topics[1]
+	t.eq(loaded.cfg, config_after)
+	t.eq(loaded.filter, "mine")
+	t.eq(loaded.thread_view, "timeline")
+	t.eq(loaded.target, "target-1")
+	t.eq(loaded.chat_watermarks["chat-three"], "2026-02-03 04:05")
+	t.eq(loaded.chat_rotation, "page-token")
+	t.eq(loaded.topic_seq, 9)
+	t.eq(loaded.pending_clusters["c1:root"].messages[1].link, "https://example.invalid/p")
+	t.eq((loaded.pending_clusters["c1:root"].messages[1].images :: any)[1], "img_1")
+	t.eq(loaded.split_constraints.thread_route_overrides["chat-three:root"], "topic-a")
+	t.eq(loaded.seen_message_ids.message.chat_id, "chat-three")
+	t.eq(loaded.noise_receipts.noise, "2026-02-03 04:04")
+	t.eq(loaded.cluster_gen, 3)
+	t.eq(loaded.cluster_request, nil)
+	t.eq(loaded.marked, nil)
+	t.eq(copy.context_epoch, 4)
+	t.eq(copy.reply_targets[1].target_id, "target-1")
+	t.eq(copy.reply_targets[1].edit, "Manual")
+	t.eq(copy.analysis.gen, 0)
+	t.eq(copy.analysis.reanalyze, false)
+	t.eq(copy.hidden, false)
+	t.eq(copy.no_agent, false)
+	t.eq(copy.is_read, true)
+	local head = copy.buckets["chat-three"].messages[1]
+	t.eq(head.link, "https://example.invalid/three")
+	t.eq(head.sender_type, "user")
+	t.eq(head.at_all, false)
+	t.eq(head.trigger, true)
+	-- Detached copies: mutating the loaded model never changes the encoded input.
+	copy.buckets["chat-three"].messages[1].content = "changed"
+	t.eq(encoded.topics[1].buckets["chat-three"].messages[1].content, "Third message")
+	loaded.pending_clusters["c1:root"].messages[1].content = "changed"
+	t.eq(encoded.pending_clusters["c1:root"].messages[1].content, "Pending")
+end)
+
+t.test("v4 accepts the legacy forbid alias on read but writes pairs", function()
+	local stored = packed()
+	stored.topics = { valid_topic("topic-a") }
+	stored.split_constraints = { forbid = { { a = "topic-a", b = "topic-b", reason = "old" } }, thread_route_overrides = {} }
+	local loaded = restored(stored)
+	t.eq(loaded.split_constraints.pairs[1].a, "topic-a")
+	t.eq(snapshot.encode(loaded).split_constraints.forbid, nil)
+	t.eq(snapshot.encode(loaded).split_constraints.pairs[1].b, "topic-b")
 end)
 
 t.test("schema errors identify invalid durable fields instead of returning an empty model", function()
+	local base = function(): any
+		local stored = {
+			version = 4, topics = { valid_topic("topic-a") }, filter = "all", thread_view = "chat",
+			chat_watermarks = {}, pending_clusters = {}, split_constraints = { pairs = {}, thread_route_overrides = {} },
+			seen_message_ids = {}, noise_receipts = {}, cluster_gen = 0, topic_seq = 0,
+		}
+		return stored
+	end
 	local cases: { { path: string, corrupt: (any) -> () } } = {
-		{ path = "items", corrupt = function(s) s.items = nil end },
-		{ path = "items", corrupt = function(s) s.items = { [2] = s.items[1] } end },
-		{ path = "items", corrupt = function(s) s.items.other = s.items[1] end },
-		{ path = "items[1]", corrupt = function(s) s.items[1] = false end },
-		{ path = "items[1].id", corrupt = function(s) s.items[1].id = "" end },
-		{ path = "items[2].id", corrupt = function(s) s.items[2] = s.items[1] end },
-		{ path = "folded", corrupt = function(s) s.items[1].folded = { 42 } end },
-		{ path = "analysis", corrupt = function(s) s.items[1].analysis = nil end },
-		{ path = "analysis.phase", corrupt = function(s) s.items[1].analysis.phase = "unknown" end },
-		{ path = "judgment.kind", corrupt = function(s) s.items[1].analysis.judgment.kind = "unknown" end },
-		{ path = "judgment.manual", corrupt = function(s) s.items[1].analysis.judgment.manual = "false" end },
-		{ path = "disposition", corrupt = function(s) s.items[1].disposition = "sent" end },
-		{ path = "revision", corrupt = function(s) s.items[1].revision = -1 end },
-		{ path = "edits.reply", corrupt = function(s) s.items[1].edits.reply = 123 end },
-		{ path = "bot_profile", corrupt = function(s) s.items[1].bot_profile = 42 end },
-		{ path = "talk", corrupt = function(s) s.items[1].talk = false end },
-		{ path = "log", corrupt = function(s) s.log = false end },
-		{ path = "images", corrupt = function(s) s.images = false end },
-		{ path = "cursors", corrupt = function(s) s.cursors = false end },
-		{ path = "images", corrupt = function(s) s.images = { example = { path = true } } end },
-		{ path = "cursors", corrupt = function(s) s.cursors = { example = { paged = "true" } } end },
-		{ path = "last_refresh", corrupt = function(s) s.last_refresh = 0 / 0 end },
+		{ path = "topics", corrupt = function(s) s.topics = nil end },
+		{ path = "topics", corrupt = function(s) s.topics = { [2] = s.topics[1] } end },
+		{ path = "topics[1].id", corrupt = function(s) s.topics[1].id = "" end },
+		{ path = "topics[1].id", corrupt = function(s) s.topics[1].id = "has space" end },
+		{ path = "topics[2].id", corrupt = function(s) s.topics[2] = valid_topic("topic-a") end },
+		{ path = "buckets", corrupt = function(s) s.topics[1].buckets = {} end },
+		{ path = "buckets.chat-example.chat_id", corrupt = function(s) s.topics[1].buckets["chat-example"].chat_id = "other" end },
+		{ path = "buckets.chat-example.message_ids", corrupt = function(s) s.topics[1].buckets["chat-example"].message_ids = {} end },
+		{ path = "buckets.chat-example.chat_type", corrupt = function(s) s.topics[1].buckets["chat-example"].chat_type = "dm" end },
+		{ path = "buckets.chat-example.messages[1].id", corrupt = function(s) s.topics[1].buckets["chat-example"].messages[1].id = "" end },
+		{ path = "signals", corrupt = function(s) s.topics[1].signals = nil end },
+		{ path = "involvement", corrupt = function(s) s.topics[1].involvement = "none" end },
+		{ path = "disposition", corrupt = function(s) s.topics[1].disposition = "sent" end },
+		{ path = "reply_targets[1].status", corrupt = function(s) s.topics[1].reply_targets[1].status = "waiting" end },
+		{ path = "reply_targets[2].target_id", corrupt = function(s) table.insert(s.topics[1].reply_targets, s.topics[1].reply_targets[1]) end },
+		{ path = "analysis.phase", corrupt = function(s) s.topics[1].analysis.phase = "unknown" end },
+		{ path = "analysis.judgment.kind", corrupt = function(s) s.topics[1].analysis.judgment.kind = "unknown" end },
+		{ path = "analysis.judgment.manual", corrupt = function(s) s.topics[1].analysis.judgment.manual = "false" end },
+		{ path = "edits", corrupt = function(s) s.topics[1].edits = nil end },
+		{ path = "edits.task", corrupt = function(s) s.topics[1].edits.task = 1 end },
+		{ path = "is_read", corrupt = function(s) s.topics[1].is_read = "false" end },
+		{ path = "filter", corrupt = function(s) s.filter = "direct" end },
+		{ path = "thread_view", corrupt = function(s) s.thread_view = "bad" end },
+		{ path = "chat_watermarks", corrupt = function(s) s.chat_watermarks = { chat = 1 } end },
+		{ path = "chat_rotation", corrupt = function(s) s.chat_rotation = 1 end },
+		{ path = "topic_seq", corrupt = function(s) s.topic_seq = -1 end },
+		{ path = "pending_clusters.c1:root.cluster_id", corrupt = function(s)
+			s.pending_clusters = { ["c1:root"] = { cluster_id = "other", chat_id = "chat", chat_name = "Chat", chat_type = "group",
+				messages = { { id = "m", chat_id = "chat", chat_name = "Chat", chat_type = "group",
+					sender_id = "u", sender_name = "S", sender_type = "user", time = "", content = "",
+					mention = false, deleted = false, mine = false, at_all = false, images = {} } },
+				entities = {}, mention = false, generation = 0 } }
+		end },
+		{ path = "pending_clusters.c1:root.messages", corrupt = function(s)
+			s.pending_clusters = { ["c1:root"] = { cluster_id = "c1:root", chat_id = "chat", chat_name = "Chat", chat_type = "group",
+				messages = {}, entities = {}, mention = false, generation = 0 } }
+		end },
+		{ path = "split_constraints.pairs[1]", corrupt = function(s) s.split_constraints.pairs = { { a = "x", b = "x" } } end },
+		{ path = "split_constraints.thread_route_overrides", corrupt = function(s) s.split_constraints.thread_route_overrides = { key = 1 } end },
+		{ path = "seen_message_ids", corrupt = function(s) s.seen_message_ids = { message = true } end },
+		{ path = "noise_receipts", corrupt = function(s) s.noise_receipts = { noise = 1 } end },
 		{ path = "command_cursor", corrupt = function(s) s.command_cursor = 0.5 end },
-		{ path = "agenda", corrupt = function(s) s.agenda = function() end end },
 	}
 	for _, case in cases do
-		local stored = packed()
+		local stored = base()
 		case.corrupt(stored)
 		t.errors(function() snapshot.decode(stored, config()) end, case.path)
 	end
 end)
 
-t.test("legacy false task fields are corrupt, not missing defaults", function()
-	for _, field in { "task_state", "task_new" } do
-		local old = legacy_item("task-example")
-		old.triage, old[field] = "doing", false
-		t.errors(function() snapshot.decode({ version = 1, items = { old } }, config()) end, ".task.")
-	end
-end)
-
 t.test("nonserializable and cyclic dynamic data are explicit errors", function()
-	local model = model_with_item()
+	local model = restored({ version = 3, items = { legacy_v3("message-three") } })
 	model.agenda = { callback = function() end }
 	t.errors(function() snapshot.encode(model) end, "JSON data")
 	local cycle: any = {}
@@ -424,36 +454,9 @@ t.test("nonserializable and cyclic dynamic data are explicit errors", function()
 	local stored = packed()
 	stored.agenda = cycle
 	t.errors(function() snapshot.decode(stored, config()) end, "acyclic JSON data")
-end)
-
-t.test("old Markdown directory migrates once and current task text never routes", function()
-	local stored = packed(); stored.version = 2
-	stored.items[1].analysis.judgment.task.prompt = "执行 Workspace：/target\nInspect the change"
-	stored.items[1].analysis.judgment.task.workspace = nil
-	local model = restored(stored)
-	t.eq(status.task_workspace(model.items[1]), "/target")
-	t.eq(status.task_text(model.items[1]), "Inspect the change")
-	model.items[1].edits.task = "执行 Workspace：/not-a-route\nBusiness text"
-	model.items[1].edits.workspace = ""
-	local current = restored(snapshot.encode(model))
-	t.eq(status.task_workspace(current.items[1]), "")
-	t.eq(status.task_text(current.items[1]), "执行 Workspace：/not-a-route\nBusiness text")
-	t.eq(stored.items[1].analysis.judgment.task.prompt, "执行 Workspace：/target\nInspect the change")
-end)
-
-t.test("ambiguous historical routing requires visible directory reconfirmation", function()
-	for _, prefix in { "执行 Workspace：", "附加仓库：/old" } do
-		local stored = packed(); stored.version = 2
-		local j = stored.items[1].analysis.judgment
-		j.kind, j.task.prompt, j.task.workspace = "deep", prefix .. "\nInspect", nil
-		local model = restored(stored)
-		local item = model.items[1]
-		t.eq(status.task_workspace(item), ""); t.eq(item.task_workspace_unconfirmed, true)
-		t.eq(status.needs_confirm(item), true)
-		t.eq(status.task_text(item), "Inspect")
-		local next_model = restored(snapshot.encode(model))
-		t.eq(next_model.items[1].task_workspace_unconfirmed, true)
-	end
+	local bad_seen = restored({ version = 3, items = { legacy_v3("message-three") } })
+	bad_seen.seen_message_ids = { message = { chat_id = "chat", time = function() end } :: any }
+	t.errors(function() snapshot.encode(bad_seen) end, "JSON data")
 end)
 
 t.done()

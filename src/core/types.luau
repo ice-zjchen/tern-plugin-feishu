@@ -1,22 +1,29 @@
 --!strict
--- The workbench's data model. A Matter is one thing that asks for you: a message,
--- or a run of mentions from one sender folded into it. Its state has three
--- independent parts: what AI made of it (`analysis`), what you did with it
--- (`disposition`), and the task tab working on it (`task`).
+-- The workbench's data model. A Topic is one semantic issue gathered across
+-- chats: its messages live in per-chat buckets, its outward replies live in
+-- per-target reply states, and its lifecycle lives in `analysis`, `disposition`
+-- and `task`. Nothing here is Tern-specific.
+local chunker = require("./chunker")
 
 export type Pri = "P0" | "P1" | "P2" | "P3"
 export type Kind = "fyi" | "reply" | "deep"
 
--- What AI (or you, `manual`) decided about a matter.
+-- Where an analysis thinks an outward reply belongs. The draft itself is never
+-- generated from cross-chat context; it is filled by the per-target draft call.
+export type ReplyTargetHint = { chat_id: string, reply_to_id: string, why: string }
+
+-- What AI (or you, `manual`) decided about a topic.
 export type Judgment = {
 	kind: Kind,
 	pri: Pri,
 	summary: string,
 	why: string,
+	-- Legacy/migrated single-target display only. Live drafts live on targets.
 	draft: string,
 	risk: string,
 	task: { title: string, prompt: string, workspace: string },
 	manual: boolean,
+	targets: { ReplyTargetHint }?,
 }
 
 export type Phase = "queued" | "running" | "failed" | "done"
@@ -30,8 +37,6 @@ export type Analysis = {
 	judgment: Judgment?,
 	error: string?,
 	session: string?,
-	-- The last message the session has seen, so a follow-up sends only what is new.
-	through: string?,
 	-- Not before this time: a chat still moving gets a moment to finish.
 	settle_at: number?,
 	-- Found by loading older pages: analyzed only once selected.
@@ -45,8 +50,10 @@ export type Analysis = {
 	run: any,
 }
 
--- nil: open. Persisted per message id, so these strings are a storage format.
-export type Disposition = "handoff" | "snoozed" | "doing" | "archived" | "replied"
+-- nil: open. Persisted per topic, so these strings are a storage format.
+-- `muted` silences a topic without settling it: no exposure, notification or
+-- Workspace analysis, but it stays in 可忽略 until unmuted or archived.
+export type Disposition = "handoff" | "snoozed" | "doing" | "archived" | "replied" | "muted"
 
 export type TaskPhase = "starting" | "working" | "waiting" | "done" | "closed"
 
@@ -75,6 +82,19 @@ export type ThreadMessage = {
 	content: string,
 	deleted: boolean,
 	mine: boolean,
+	-- Provenance for routing and selectors; never required by the core.
+	chat_id: string?,
+	sender_id: string?,
+	sender_type: "user" | "bot" | "unknown"?,
+	mention: boolean?,
+	trigger: boolean?,
+	at_all: boolean?,
+	starred: boolean?,
+	-- The message's own link; a reply target copies this exact value.
+	link: string?,
+	images: { string }?,
+	root_id: string?,
+	parent_id: string?,
 }
 
 export type Talk = { me: boolean?, text: string }
@@ -85,43 +105,93 @@ export type TaskContext = {
 	prompt: string?, needs: any, error: string?,
 }
 
-export type Matter = {
+-- One chat's slice of a topic. `watermark` is the last message id whose content
+-- was successfully fed to the Workspace analysis, never a collection pointer.
+export type ChatBucket = {
+	chat_id: string,
+	chat_name: string,
+	chat_type: string,
+	message_ids: { string },
+	trigger_ids: { string },
+	latest_time: string,
+	latest_link: string?,
+	unread_count: number,
+	watermark: string?,
+	messages: { ThreadMessage },
+}
+
+export type TopicSignals = {
+	mentions_me: boolean,
+	has_dm: boolean,
+	has_bot_cmd: boolean,
+	at_all: boolean,
+	starred_count: number,
+	participants: { string },
+	participant_ids: { string },
+	entities: { string },
+}
+
+export type RelatedTopic = { id: string, title: string, settled_at: string, reason: string }
+
+export type ReplyStatus = "handoff" | "replied" | "dismissed"
+
+-- One outward reply. A copy/jump only moves it to `handoff`; detecting your own
+-- message records `spoken` as a clue and never changes `status`.
+export type ReplyTarget = {
+	target_id: string,
+	chat_id: string,
+	chat_name: string,
+	reply_to_id: string,
+	link: string?,
+	draft: string,
+	edit: string?,
+	cited_chat_ids: { string },
+	status: ReplyStatus?,
+	handoff_at: number?,
+	spoken: string?,
+	based_on_revision: number?,
+}
+
+export type Topic = {
 	id: string,
 	-- Changes when a confirmed task's inputs change.
 	revision: number,
-	chat_id: string,
-	chat: string,
-	chat_type: string,
-	name: string,
-	sender_id: string,
-	sender_type: "user" | "bot" | "unknown",
-	time: string,
-	content: string,
-	deleted: boolean,
-	link: string?,
-	mention: boolean,
-	via: string,
-	-- Dedicated app profile that authenticated the command; independent of `via`.
-	bot_profile: string?,
-	-- Ids of the earlier messages folded into this one.
-	folded: { string },
-	-- The newest folded message, when it is not `id`.
-	latest_id: string?,
-	is_read: boolean?,
+	-- Bumped by split, merge, mute and unmute: stale analysis callbacks are dropped.
+	context_epoch: number,
+	title: string,
+	created_at: string,
+	updated_at: string,
+	buckets: { [string]: ChatBucket },
+	signals: TopicSignals,
+	-- Whether something in it asks for you (`direct`) or the group merely discussed it.
+	involvement: "direct" | "ambient",
+	-- Settled topics this one continues; settled topics are never reopened.
+	related_topics: { RelatedTopic },
+	resolution_hint: string?,
+	reply_targets: { ReplyTarget },
 
 	analysis: Analysis,
 	disposition: Disposition?,
-	handoff_at: number?,
-	-- Your own message seen after a handoff.
-	spoken: string?,
-	-- Why a settled matter came back.
-	reopened: string?,
 	task: Task?,
-	edits: { reply: string?, task: string?, workspace: string? },
+	-- Set once when muted; evidence never extends it. Cleared on unmute/archive.
+	muted_until: number?,
+	-- Reply edits live on reply_targets; only task inputs live here.
+	edits: { task: string?, workspace: string? },
 	task_workspace_unconfirmed: boolean?,
 	talk: { Talk },
-	thread: { ThreadMessage }?,
-	thread_error: string?,
+	-- Last derived read state across buckets; nil means partially unknown.
+	is_read: boolean?,
+	-- Why a settled topic came back in the old model; retained as provenance.
+	reopened: string?,
+
+	-- Dedicated app profile that authenticated the command; independent of source.
+	bot_profile: string?,
+	-- What you asked for when you @-ed the bot; analysis takes it as your own words.
+	instruction: string?,
+	-- Started by a bot command, without a workbench confirmation.
+	auto_task: boolean?,
+	-- Not saved: jumps the queue past settling, backlog, concurrency and pauses.
+	urgent: boolean?,
 
 	-- Derived on every rule pass, never stored.
 	hidden: boolean,
@@ -131,15 +201,10 @@ export type Matter = {
 	-- A thread fetch is in flight.
 	loading_thread: boolean?,
 	thread_gen: number?,
+	thread_error: string?,
 	preparation: any,
 	-- Context assessment belongs to the deep-task card, before confirmation. Transient.
 	context: TaskContext?,
-	-- What you asked for when you @-ed the bot about this message; analysis takes it
-	-- as your own words. With `auto_task`, a deep judgment starts its task by itself.
-	-- `urgent` jumps the queue past settling, backlog, concurrency and pauses. Not saved.
-	instruction: string?,
-	auto_task: boolean?,
-	urgent: boolean?,
 }
 
 export type Undo = { kind: "triage", id: string, previous: Disposition? }
@@ -148,6 +213,20 @@ export type Undo = { kind: "triage", id: string, previous: Disposition? }
 export type Cursor = { token: string?, since: number?, paged: boolean?, exhausted: boolean? }
 
 export type Image = { path: string?, failed: boolean?, pending: boolean?, blob: any }
+
+-- A unit waiting for Topicizer. The chunker is the single canonical shape.
+export type ClusterMessage = chunker.PendingMessage
+export type MessageCluster = chunker.MessageCluster
+
+-- Persistent manual corrections: forbidden re-merges and routing overrides.
+export type SplitConstraints = {
+	pairs: { { a: string, b: string, reason: string? } },
+	thread_route_overrides: { [string]: string },
+}
+
+-- A message body already committed, with enough provenance to evict it only
+-- after both the committed history interval and the search lookback pass it.
+export type SeenMessage = { chat_id: string, time: string }
 
 -- Settings, rules and stars as of this dispatch: the core never reads storage.
 export type Config = {
@@ -165,14 +244,19 @@ export type Config = {
 }
 
 export type Model = {
-	items: { Matter },
+	topics: { Topic },
 	cfg: Config,
 	me: string?,
 	view: string,
-	source: string,
+	-- 全部 / 涉及我 / 仅群发现 / 跨群, applied on top of the stage view.
+	filter: string,
+	-- Right pane: per-chat groups or one timeline.
+	thread_view: string,
+	-- Selected reply target inside the selected topic. Persisted.
+	target: string?,
 	person: string?,
 	selected: string?,
-	-- A phone-width pane shows the selected message instead of the queue. Not saved.
+	-- A phone-width pane shows the selected topic instead of the queue. Not saved.
 	reading: boolean?,
 	page: string?,
 	mode: string?,
@@ -206,11 +290,31 @@ export type Model = {
 	fetch_gen: number?,
 	queue_enabled: boolean?,
 	chat_request: any,
+	-- Collection progress, independent of topic state.
+	-- A chat's boundary only advances when its history interval was fully committed.
+	chat_watermarks: { [string]: string },
+	-- Next chat-list page token for the rotation; nil starts from the beginning.
+	chat_rotation: string?,
+	topic_seq: number,
+	pending_clusters: { [string]: MessageCluster },
+	split_constraints: SplitConstraints,
+	-- Message bodies already persisted, for source dedupe. Never bot authorization.
+	seen_message_ids: { [string]: SeenMessage },
+	-- Noise decisions kept until they pass history and search retention.
+	noise_receipts: { [string]: string },
+	-- Topicizer batch bookkeeping. Transient; never saved.
+	cluster_gen: number,
+	cluster_request: any,
+	drafting: { [string]: any },
 	-- The binding code and listener error are transient. Accepted command IDs are
 	-- checkpointed to prevent event redelivery from starting a second task.
 	bot_code: string?,
 	bot_problem: string?,
 	bot_seen: { [string]: boolean }?,
+	-- Bot events waiting for their ordinary message to be persisted. Transient.
+	bot_pending: { [string]: any }?,
+	-- Transient multi-select for disambiguation commands. Not saved.
+	marked: { [string]: boolean }?,
 }
 
 return {}
