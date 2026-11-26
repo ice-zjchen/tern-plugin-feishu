@@ -22,6 +22,7 @@ schema.FIELDS = ({
 	{ id = "agent_enabled", group = "agent", kind = "switch", default = true, label = "自动观测进展", hint = "在采集范围内归集新消息；只记录有原文支持的进展变化" },
 	{ id = "agent_images", group = "environment", kind = "switch", default = true, label = "机器人指令图片分析", hint = "仅用于显式授权的机器人指令；普通进展不上传图片" },
 	{ id = "topic_history_days", group = "agent", kind = "choice", default = 14, choices = { 7, 14, 30 }, label = "历史 Topic 回看天数", hint = "已完结 Topic 参与关联检索、拆合约束与静默吸收的天数" },
+	{ id = "topic_history_days", group = "agent", kind = "choice", default = 14, choices = { 7, 14, 30 }, label = "关联历史议题（天）", hint = "观测新消息时，回看这段时间内的历史议题" },
 
 	{ id = "thinking", group = "environment", kind = "choice", default = "default", choices = { "default", "off", "low", "medium", "high" }, label = "思考强度" },
 	{ id = "model_analysis", group = "environment", kind = "text", default = "", label = "机器人指令研判模型", hint = "仅用于显式指令；留空使用默认模型" },
@@ -32,10 +33,10 @@ schema.FIELDS = ({
 
 	{ id = "source_mention", group = "sources", kind = "switch", default = true, label = "@我" },
 	{ id = "source_dm", group = "sources", kind = "switch", default = true, label = "私聊" },
-	{ id = "source_star", group = "sources", kind = "switch", default = true, label = "星标联系人" },
+	{ id = "source_star", group = "sources", kind = "switch", default = true, label = "采集星标联系人的消息", hint = "按发送者补充消息来源，与议题列表中的关注星标无关" },
 	{ id = "chat_scope", group = "sources", kind = "choice", default = "mentions_only", choices = { "mentions_only", "recent_active", "all_unmuted", "whitelist" }, label = "采集范围", hint = "仅强信号：检索 @我/私聊/星标；最近活跃：每轮取最近活跃的会话；全部未免打扰：按创建时间轮转；白名单：仅匹配指定会话" },
 	{ id = "chat_limit", group = "sources", kind = "choice", default = 20, choices = { 10, 20, 50, 100 }, label = "每轮扫描会话数", hint = "每轮最多读取的会话数；也是会话列表轮转预算，到末页后从头开始" },
-	{ id = "chat_whitelist", group = "sources", kind = "text", default = "", label = "会话白名单", hint = "逗号分隔的群名关键词或 chat_id；采集范围为白名单时生效" },
+	{ id = "chat_whitelist", group = "sources", kind = "text", default = "", label = "指定会话", hint = "填写群名关键词或会话 ID，多个用逗号分隔。采集范围选「指定会话」后生效" },
 	{ id = "bot_profile", group = "sources", kind = "text", default = "", label = "@机器人 立即处理", hint = "专用机器人在 lark-cli 中的 profile 名；留空不启用。只处理你本人在群里 @机器人 的指令" },
 
 	{ id = "hide_atall", group = "filters", kind = "switch", default = false, label = "隐藏 @所有人", hint = "星标联系人发的也隐藏；同时 @我 的仍显示" },

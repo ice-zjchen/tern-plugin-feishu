@@ -2,9 +2,7 @@
 -- Stable control paths shared with the runtime's focus and input handling.
 local schema = require("../shared/schema")
 
-local ids = {
-	QUEUE_PREFIX = "main.body.middle.queue.items.",
-}
+local ids = {}
 
 function ids.field_control_id(id: string): string
 	local field = schema.field(id)

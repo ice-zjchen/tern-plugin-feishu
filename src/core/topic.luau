@@ -238,7 +238,8 @@ end
 local function normalize_entry(
 	raw: any,
 	present: { [string]: { [string]: boolean } },
-	times: { [string]: { [string]: string } }
+	times: { [string]: { [string]: string } },
+	keep_seq: boolean?
 ): ProgressEntry?
 	if type(raw) ~= "table" then return nil end
 	local summary = if type(raw.summary) == "string" then trim(raw.summary) else ""
@@ -275,7 +276,14 @@ local function normalize_entry(
 		at = if type(raw.at) == "string" and trim(raw.at) ~= "" then trim(raw.at) else nil
 	end
 	if at == nil then return nil end
-	return { summary = summary, at = at, evidence = kept }
+	-- Only internal copies (load, split, merge) keep an identity. Model-authored
+	-- entries never choose their own acceptance sequence.
+	local seq: number? = nil
+	if keep_seq == true then
+		local raw_seq = raw.seq
+		if type(raw_seq) == "number" and raw_seq >= 0 and raw_seq % 1 == 0 then seq = raw_seq end
+	end
+	return { summary = summary, at = at, evidence = kept, seq = seq }
 end
 
 local function store_progress(t: Topic, list: { ProgressEntry })
@@ -289,7 +297,22 @@ local function store_progress(t: Topic, list: { ProgressEntry })
 		end
 	end
 	kept = sort_progress(kept)
+	-- Acceptance identity is assigned once and never reused. Assign before the
+	-- cap trims, so a burst beyond the trail still advances the high-water mark
+	-- and a reader checkpoint stays comparable.
+	local high = 0
+	if t.progress_seq ~= nil and t.progress_seq > 0 then high = t.progress_seq :: number end
+	for _, entry in kept do
+		local seq = entry.seq
+		if type(seq) == "number" and seq >= 0 and seq % 1 == 0 then
+			if seq > high then high = seq end
+		else
+			high += 1
+			entry.seq = high
+		end
+	end
 	trim_progress(kept)
+	t.progress_seq = high
 	t.progress = if #kept > 0 then kept else nil
 end
 
@@ -305,11 +328,29 @@ function topic.normalize_progress(t: Topic): number
 	local present, times = evidence_index(t)
 	local kept = {}
 	for _, raw in stored do
-		local entry = normalize_entry(raw, present, times)
+		local entry = normalize_entry(raw, present, times, true)
 		if entry then table.insert(kept, entry) end
 	end
 	store_progress(t, kept)
 	return if t.progress then #t.progress else 0
+end
+
+-- The newest accepted change's durable identity, 0 when there is no trail.
+function topic.latest_progress_seq(t: Topic): number
+	local list = t.progress
+	if not list then return 0 end
+	local high = 0
+	for _, entry in list do
+		local seq = entry.seq
+		if type(seq) == "number" and seq > high then high = seq end
+	end
+	return high
+end
+
+-- The reader has seen everything the topic currently says. This moves only the
+-- checkpoint: read state is never work state, revision or disposition.
+function topic.mark_read(t: Topic)
+	t.read_progress = topic.latest_progress_seq(t)
 end
 
 -- The current understanding: the newest accepted change, if any.
@@ -320,9 +361,10 @@ function topic.current_progress(t: Topic): ProgressEntry?
 end
 
 -- Atomically append validated changes. Existing entries never change: a replay
--- (same summary and evidence) is ignored, and a change whose source time is
--- older than the last accepted one cannot rewrite the current understanding.
--- Returns how many entries were appended.
+-- is ignored, a change whose source time is older than the last accepted one
+-- cannot rewrite the current understanding, and a repeated current state is not
+-- a change even when another source reports it with different evidence. A real
+-- reversal (A then B then A) still appends. Returns how many entries appended.
 function topic.commit_progress(t: Topic, entries: { any }?): number
 	if type(entries) ~= "table" or #entries == 0 then return 0 end
 	local present, times = evidence_index(t)
@@ -333,7 +375,7 @@ function topic.commit_progress(t: Topic, entries: { any }?): number
 	-- are validated nonempty, so "" is a safe sentinel).
 	local last = ""
 	if #existing > 0 then last = existing[#existing].at end
-	local fresh = {}
+	local candidates = {}
 	for _, raw in entries do
 		local entry = normalize_entry(raw, present, times)
 		if entry then
@@ -341,16 +383,32 @@ function topic.commit_progress(t: Topic, entries: { any }?): number
 			local advances = last == "" or not source_after(last, entry.at)
 			if not keys[key] and advances then
 				keys[key] = true
-				table.insert(fresh, entry)
+				table.insert(candidates, entry)
 			end
 		end
 	end
+	if #candidates == 0 then return 0 end
+	candidates = sort_progress(candidates)
+	-- The model decides materiality by its summary. Identical consecutive
+	-- summaries are the same state, not a new change; any different summary in
+	-- between makes a repeat a real reversal.
+	local fresh = {}
+	local current = if #existing > 0 then existing[#existing].summary else nil
+	for _, entry in candidates do
+		if current == nil or entry.summary ~= current then
+			current = entry.summary
+			table.insert(fresh, entry)
+		end
+	end
 	if #fresh == 0 then return 0 end
-	fresh = sort_progress(fresh)
 	local combined = {}
 	for _, entry in existing do table.insert(combined, entry) end
 	for _, entry in fresh do table.insert(combined, entry) end
 	store_progress(t, combined)
+	-- Only an accepted latest change wakes a collapsed topic. A replay, an
+	-- out-of-order entry, a repeated state or a deleted-evidence claim never
+	-- reaches this point.
+	if t.shelved == "until_progress" then t.shelved = nil end
 	return #fresh
 end
 
@@ -680,6 +738,7 @@ function topic.make(message: any, now: number): Topic
 		},
 		involvement = if head.mention == true or p2p or head.starred == true then "direct" else "ambient",
 		related_topics = {}, resolution_hint = nil, reply_targets = {},
+		progress_seq = 0, read_progress = 0,
 		analysis = initial_analysis(), disposition = nil, task = nil,
 		edits = {}, talk = {}, reopened = nil,
 		bot_profile = nil, instruction = nil, auto_task = nil,
@@ -724,6 +783,7 @@ function topic.new(model: Model, seed: Seed, now: number): Topic
 			participants = {}, participant_ids = {}, entities = if seed.entities then table.clone(seed.entities) else {},
 		},
 		involvement = "ambient", related_topics = {}, resolution_hint = nil, reply_targets = {},
+		progress_seq = 0, read_progress = 0,
 		analysis = initial_analysis(), disposition = nil, task = nil,
 		edits = {}, talk = {}, reopened = nil,
 		bot_profile = nil, instruction = nil, auto_task = nil,
@@ -844,6 +904,7 @@ function topic.split(model: Model, id: string, message_ids: { string }, out: { a
 			participants = {}, participant_ids = {}, entities = table.clone(source.signals.entities),
 		},
 		involvement = "ambient", related_topics = {}, resolution_hint = nil, reply_targets = {},
+		progress_seq = 0, read_progress = 0,
 		analysis = initial_analysis(), disposition = if source.disposition == "muted" then "muted" else nil,
 		muted_until = if source.disposition == "muted" then source.muted_until else nil,
 		task = nil, edits = {}, talk = {}, reopened = nil,
@@ -924,13 +985,15 @@ function topic.split(model: Model, id: string, message_ids: { string }, out: { a
 		local split_present, split_times = evidence_index(split)
 		local kept, moved = {}, {}
 		for _, entry in inherited do
-			local source_part = normalize_entry(entry, source_present, source_times)
+			local source_part = normalize_entry(entry, source_present, source_times, true)
 			if source_part then table.insert(kept, source_part) end
-			local split_part = normalize_entry(entry, split_present, split_times)
+			local split_part = normalize_entry(entry, split_present, split_times, true)
 			if split_part then table.insert(moved, split_part) end
 		end
 		store_progress(source, kept)
 		store_progress(split, moved)
+		-- The split inherits already-seen history: it opens read, not as a burst.
+		topic.mark_read(split)
 	end
 	derive_signals(source)
 	topic.bump_epoch(source)
@@ -1060,6 +1123,8 @@ function topic.merge_topics(model: Model, src_id: string, dst_id: string, out: {
 		for _, entry in src.progress do table.insert(combined, entry) end
 		dst.progress = combined
 		topic.normalize_progress(dst)
+		-- A manual merge is not a material change the reader has yet to see.
+		topic.mark_read(dst)
 	end
 	-- Any manual merge requires a human to start work again.
 	dst.auto_task = nil

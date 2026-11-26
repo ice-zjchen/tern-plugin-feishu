@@ -7,6 +7,7 @@ local types = require("./types")
 local schema = require("../shared/schema")
 local task_rules = require("./task")
 local topic_lib = require("./topic")
+local views = require("./views")
 
 type Model = types.Model
 type Topic = types.Topic
@@ -104,6 +105,10 @@ local function count_value(value: any, path: string, fallback: number?): number
 	return n
 end
 
+local function optional_count(value: any, path: string): number?
+	return if value == nil then nil else count_value(value, path)
+end
+
 local function choice(value: any, path: string, choices: { string }, fallback: string?): any
 	local s = string_value(value, path, fallback)
 	if not table.find(choices, s) then
@@ -172,7 +177,7 @@ end
 
 function snapshot.empty(cfg: Config): Model
 	return {
-		cfg = cfg, topics = {}, view = "observed", filter = "all", thread_view = "chat",
+		cfg = cfg, topics = {}, view = "observed", filter = "all", shelf = "all", thread_view = "chat",
 		command = "", command_cursor = 0, draft_cursor = 0,
 		settings_cursor = schema.FIELDS[1].id, field_cursor = 0,
 		log = {}, loading = false, loading_more = false,
@@ -226,6 +231,13 @@ local function disposition(value: any, path: string, legacy: boolean): types.Dis
 	end
 	return choice(if legacy and value == "sent" then "replied" else value,
 		path, { "handoff", "snoozed", "doing", "archived", "replied", "muted" })
+end
+
+local function read_shelved(value: any, path: string): types.Shelved?
+	if value == nil then
+		return nil
+	end
+	return choice(value, path, { "until_progress", "always" }) :: types.Shelved
 end
 
 local function read_message(value: any, path: string, legacy: boolean): ThreadMessage
@@ -532,6 +544,7 @@ local function migrate_item(item: any, path: string, version: number): any
 		related_topics = {},
 		resolution_hint = nil,
 		reply_targets = targets,
+		progress_seq = 0, read_progress = 0,
 		analysis = analysis,
 		disposition = disposition_value,
 		task = task,
@@ -603,7 +616,10 @@ local function read_progress(value: any, path: string, present: { [string]: { [s
 			end
 		end
 		if supported and #evidence > 0 then
-			table.insert(out, { summary = summary, at = at, evidence = evidence })
+			table.insert(out, {
+				summary = summary, at = at, evidence = evidence,
+				seq = optional_count(entry.seq, p .. ".seq"),
+			})
 		end
 	end
 	return if #out > 0 then out else nil
@@ -642,6 +658,8 @@ local function read_topic(value: any, path: string): Topic
 		involvement = choice(t.involvement, path .. ".involvement", { "direct", "ambient" }, "ambient"),
 		related_topics = read_related(t.related_topics, path .. ".related_topics"),
 		progress = read_progress(t.progress, path .. ".progress", present),
+		followed = optional_boolean(t.followed, path .. ".followed"),
+		shelved = read_shelved(t.shelved, path .. ".shelved"),
 		resolution_hint = optional_string(t.resolution_hint, path .. ".resolution_hint"),
 		reply_targets = read_targets(t.reply_targets, path .. ".reply_targets"),
 		analysis = read_analysis(t.analysis, path .. ".analysis", false, false),
@@ -664,6 +682,14 @@ local function read_topic(value: any, path: string): Topic
 	-- De-duplicates replays, restores chronology and enforces that every entry is
 	-- still fully supported by this topic's own evidence.
 	topic_lib.normalize_progress(topic)
+	-- The high-water mark never goes backwards: trimming may hide older entries,
+	-- but their acceptance identity stays meaningful for the reader checkpoint.
+	local high = math.max(topic_lib.latest_progress_seq(topic), count_value(t.progress_seq, path .. ".progress_seq", 0))
+	topic.progress_seq = high
+	-- A snapshot without a checkpoint treats everything it holds as read: loading
+	-- never manufactures an unread burst for prior topics.
+	local seen = optional_count(t.read_progress, path .. ".read_progress")
+	topic.read_progress = if seen == nil then topic_lib.latest_progress_seq(topic) else math.min(seen, high)
 	return topic
 end
 
@@ -847,6 +873,9 @@ function snapshot.decode(value: any, cfg: Config): Model?
 	else
 		choice(stored.filter, "filter", { "all", "mine", "ambient", "cross" }, "all")
 	model.filter = filter
+	-- The reader shelf is a list preference, never a scope: a saved bookmark
+	-- cannot make a hidden or blocked topic observable again.
+	model.shelf = choice(stored.shelf, "shelf", views.SHELVES, "all")
 	model.thread_view = choice(stored.thread_view, "thread_view", { "chat", "timeline" }, "chat")
 	-- Reply drafts, command input and target selection are transient editing
 	-- state. Loading never resumes them: the observation pane opens read-only.
@@ -980,7 +1009,7 @@ local function encode_topic(topic: Topic): any
 			for _, pair in entry.evidence do
 				table.insert(evidence, { chat_id = pair.chat_id, message_id = pair.message_id })
 			end
-			table.insert(progress, { summary = entry.summary, at = entry.at, evidence = evidence })
+			table.insert(progress, { summary = entry.summary, at = entry.at, evidence = evidence, seq = entry.seq })
 		end
 	end
 	return {
@@ -988,7 +1017,8 @@ local function encode_topic(topic: Topic): any
 		created_at = topic.created_at, updated_at = topic.updated_at,
 		buckets = buckets, signals = copy_data(topic.signals, "signals"),
 		involvement = topic.involvement, related_topics = copy_data(topic.related_topics, "related_topics"),
-		progress = progress,
+		progress = progress, progress_seq = topic.progress_seq, read_progress = topic.read_progress,
+		followed = topic.followed, shelved = topic.shelved,
 		resolution_hint = topic.resolution_hint, reply_targets = targets,
 		analysis = encode_analysis(topic.analysis),
 		disposition = topic.disposition,
@@ -1029,7 +1059,7 @@ function snapshot.encode(model: Model): any
 	end
 	local stored: any = {
 		version = 4, topics = {}, images = {}, interrupted_chat = model.talking,
-		me = model.me, view = model.view, filter = model.filter, thread_view = model.thread_view,
+		me = model.me, view = model.view, filter = model.filter, shelf = model.shelf, thread_view = model.thread_view,
 		target = model.target, person = model.person, selected = model.selected,
 		page = model.page, mode = model.mode, command = model.command, command_cursor = model.command_cursor,
 		draft_cursor = model.draft_cursor, settings_cursor = model.settings_cursor, field_cursor = model.field_cursor,

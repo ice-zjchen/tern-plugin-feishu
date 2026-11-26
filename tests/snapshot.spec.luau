@@ -3,6 +3,8 @@ local t = require("./t")
 local snapshot = require("../src/core/snapshot")
 local types = require("../src/core/types")
 local status = require("../src/core/status")
+local topic = require("../src/core/topic")
+local views = require("../src/core/views")
 
 local function config(): types.Config
 	return { settings = { agent_enabled = true, show_images = true }, rules = {}, stars = {}, now = 1794000000 }
@@ -572,6 +574,118 @@ t.test("a removed settings cursor opens the first observer field read-only", fun
 	t.eq(loaded.settings_cursor, "chat_scope")
 	t.eq(loaded.field_cursor, 2)
 	t.eq(loaded.mode, "setting")
+end)
+
+t.test("shelf bookmarks and reader checkpoints round-trip and clamp", function()
+	local stored = packed()
+	local bucket = stored.topics[1].buckets["chat-three"]
+	local early = bucket.message_ids[1]
+	table.insert(bucket.message_ids, "progress-example")
+	table.insert(bucket.messages, {
+		id = "progress-example", sender = "Example", time = "2026-02-03 05:00", content = "Later",
+		deleted = false, mine = false, chat_id = "chat-three",
+	})
+	stored.topics[1].progress = {
+		{ summary = "较早", at = "2026-02-03 04:05",
+			evidence = { { chat_id = "chat-three", message_id = early } }, seq = 2 },
+		{ summary = "同刻", at = "2026-02-03 05:00",
+			evidence = { { chat_id = "chat-three", message_id = "progress-example" } }, seq = 5 },
+	}
+	stored.topics[1].progress_seq = 7
+	stored.topics[1].read_progress = 5
+	stored.topics[1].followed = true
+	stored.topics[1].shelved = "always"
+	stored.shelf = "shelved"
+
+	local loaded = restored(stored)
+	local it = loaded.topics[1]
+	t.eq(loaded.shelf, "shelved")
+	t.eq(it.followed, true)
+	t.eq(it.shelved, "always")
+	t.eq(it.progress_seq, 7)
+	t.eq(it.read_progress, 5)
+	local trail = it.progress
+	assert(trail)
+	t.eq(#trail, 2)
+	t.eq(trail[2].seq, 5)
+	t.eq(views.has_new_progress(it), false)
+
+	-- The progress expansion is handling state; it is never written.
+	loaded.more_for = it.id
+	local again = snapshot.encode(loaded)
+	t.eq(again.more_for, nil)
+	t.eq(again.shelf, "shelved")
+	t.eq(again.topics[1].followed, true)
+	t.eq(again.topics[1].shelved, "always")
+	t.eq(again.topics[1].progress_seq, 7)
+	t.eq(again.topics[1].read_progress, 5)
+	t.eq(again.topics[1].progress[2].seq, 5)
+
+	-- A checkpoint beyond the high-water mark is clamped, never trusted.
+	stored.topics[1].read_progress = 99
+	local clamped = restored(stored)
+	t.eq(clamped.topics[1].read_progress, 7)
+	-- A later accepted change (same source minute allowed) is real progress.
+	t.eq(topic.commit_progress(clamped.topics[1], {
+		{ summary = "后续", evidence = { { chat_id = "chat-three", message_id = "progress-example" } } },
+	}), 1)
+	t.eq(clamped.topics[1].progress_seq, 8)
+	t.eq(views.has_new_progress(clamped.topics[1]), true)
+	t.eq(clamped.topics[1].shelved, "always")
+end)
+
+t.test("a stored trail without a checkpoint loads read, not as an unread burst", function()
+	local stored = packed()
+	local bucket = stored.topics[1].buckets["chat-three"]
+	local id = bucket.message_ids[1]
+	stored.topics[1].progress = {
+		{ summary = "已有进展", at = "2026-02-03 04:05",
+			evidence = { { chat_id = "chat-three", message_id = id } } },
+	}
+	stored.topics[1].progress_seq = nil
+	stored.topics[1].read_progress = nil
+	-- A legacy unread hint never turns the stored trail into a new-progress burst.
+	stored.topics[1].is_read = false
+	local loaded = restored(stored)
+	local it = loaded.topics[1]
+	local trail = it.progress
+	assert(trail)
+	t.eq(#trail, 1)
+	t.eq(trail[1].seq, 1)
+	t.eq(it.progress_seq, 1)
+	t.eq(it.read_progress, 1)
+	t.eq(views.has_new_progress(it), false)
+	-- The baseline is the stored trail; only a later accepted change wakes.
+	t.eq(topic.commit_progress(it, {
+		{ summary = "新进展", evidence = { { chat_id = "chat-three", message_id = id } } },
+	}), 1)
+	t.eq(it.progress_seq, 2)
+	t.eq(views.has_new_progress(it), true)
+end)
+
+t.test("shelf validation is stable and an absent shelf defaults to all", function()
+	local stored = packed()
+	stored.shelf = nil
+	t.eq(restored(stored).shelf, "all")
+	-- Unsupported shelf names are refused, never silently widened.
+	for _, bad in { "later", "全部", 1 } do
+		stored.shelf = bad
+		t.errors(function() snapshot.decode(stored, config()) end, "shelf")
+	end
+	-- An unknown stored collapse is refused as well.
+	stored.shelf = "all"
+	stored.topics[1].shelved = "forever"
+	t.errors(function() snapshot.decode(stored, config()) end, "shelved")
+	stored.topics[1].shelved = nil
+
+	-- A saved bookmark never returns a blocked topic to any shelf.
+	stored.shelf = "following"
+	local loaded = restored(stored)
+	local it = loaded.topics[1]
+	it.hidden, it.followed = true, true
+	t.eq(#views.visible(loaded.topics, { view = "observed", filter = "all", shelf = "following" }), 0)
+	t.eq(#views.visible(loaded.topics, { view = "observed", filter = "all", shelf = "all" }), 0)
+	t.eq(views.shelf_counts(loaded.topics, { view = "observed", filter = "all" }).following, 0)
 end)
 
 t.done()

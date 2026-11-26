@@ -1,12 +1,14 @@
 --!strict
 -- One catalogue for the observation surface's shortcuts and dock hints. Only
--- browsing, refresh and settings survive: there is no key that replies,
--- starts a task, archives, mutes, splits, merges or triages.
+-- browsing (shelves, source filters, evidence view), refresh and settings
+-- survive: there is no key that replies, starts a task, archives, mutes, splits,
+-- merges or triages.
 local keymap = {}
 
 export type Binding = { key: string, action: string, value: string?, hint: string?, narrow: boolean? }
 local bindings: { Binding } = {
 	{ key = "q", action = "filter", hint = "筛选", narrow = true },
+	{ key = "s", action = "shelf", hint = "切换列表", narrow = true },
 	{ key = "t", action = "thread-view", hint = "按群/时间线", narrow = true },
 	{ key = "m", action = "load-more", hint = "加载更早" },
 	{ key = "R", action = "refresh", hint = "刷新" },

@@ -467,4 +467,82 @@ t.test("a paused observation keeps refreshing while spending no model turn", fun
 	t.eq(#effects(update.apply(s, { type = "init" }), "analyze"), 0)
 end)
 
+t.test("reading preferences survive reload without interrupting observation", function()
+	local s = model()
+	s.loaded = true
+	s.cfg.settings.agent_enabled, s.cfg.settings.background = true, true
+	s.cfg.settings.chat_scope = "recent_active"
+	local function observe(id: string, first: boolean, summary: string?)
+		s.pending_clusters[id] = pending_cluster(id)
+		update.apply(s, { type = "continue" })
+		s.cfg.now += 46
+		local batch = assert(effects(update.apply(s, { type = "wake" }), "cluster")[1])
+		local route: any = {cluster_id = id, progress = if summary then
+			{summary = summary, evidence = {{chat_id = "chat", message_id = id}}} else "unchanged"}
+		if first then
+			route.action, route.temp_id, route.title = "create", "release", "发布进度"
+		else
+			route.action, route.topic_id = "attach", s.topics[1].id
+		end
+		local out = update.apply(s, {type = "clustered", gen = batch.gen, batch = batch.batch, routes = {route}})
+		t.eq(work(out), 0)
+		t.eq(next(s.pending_clusters), nil)
+	end
+	observe("start", true, "灰度暂停")
+	local id = s.topics[1].id
+	t.eq(views.has_new_progress(s.topics[1]), true)
+	action(s, "follow", id)
+	t.eq(views.has_new_progress(s.topics[1]), true, "star does not read")
+	update.apply(s, {type = "select", id = id})
+	t.eq(views.has_new_progress(s.topics[1]), false)
+	action(s, "shelve-until", id)
+	t.eq(#update.facts(s).queue, 0)
+	s = assert(snapshot.decode(snapshot.encode(s), s.cfg))
+	observe("ack", false, nil)
+	t.eq(s.topics[1].shelved, "until_progress"); t.eq(views.has_new_progress(s.topics[1]), false)
+	observe("resume", false, "灰度重启")
+	t.eq(#s.topics, 1); t.eq(s.topics[1].shelved, nil)
+	action(s, "shelf", "following")
+	t.eq(update.facts(s).queue[1].id, id); t.eq(views.has_new_progress(s.topics[1]), true)
+	action(s, "shelve-always", id)
+	observe("done", false, "发布完成")
+	t.eq(#update.facts(s).queue, 0)
+	action(s, "shelf", "shelved")
+	t.eq(update.facts(s).queue[1].id, id)
+	action(s, "restore", id)
+	action(s, "shelf", "all")
+	t.eq(update.facts(s).queue[1].followed, true); t.eq(views.has_new_progress(s.topics[1]), true)
+end)
+
+t.test("mark controls never select another row or mutate excluded topics", function()
+	local s = model()
+	local first, other, hidden = add(s, "first"), add(s, "other"), add(s, "hidden")
+	s.selected, hidden.hidden = first.id, true
+	action(s, "follow", other.id)
+	t.eq(other.followed, true); t.eq(s.selected, first.id); t.eq(s.reading, nil)
+	action(s, "follow", hidden.id)
+	t.eq(hidden.followed, nil)
+	action(s, "more", first.id); t.eq(s.more_for, first.id)
+	action(s, "shelf", "following"); t.eq(s.more_for, nil); t.eq(s.selected, other.id)
+	action(s, "shelve-always", first.id)
+	t.eq(first.shelved, nil, "stale action cannot mutate a different shelf")
+	action(s, "follow", other.id); t.eq(#update.facts(s).queue, 0); t.eq(s.selected, nil)
+end)
+
+t.test("paging through a large shelf does not mark progress as read or fetch older messages", function()
+	local s = model()
+	for i = 1, views.PAGE_SIZE + 1 do
+		local id = tostring(i)
+		local item = add(s, id)
+		topic.commit_progress(item, {{summary = "进展 " .. id, evidence = {{chat_id = "chat", message_id = id}}}})
+	end
+	local queue = update.facts(s).queue
+	s.selected = queue[1].id
+	local last = queue[#queue]
+	local out = action(s, "queue-page", "1")
+	t.eq(s.selected, last.id); t.eq(s.reading, nil); t.eq(views.has_new_progress(last), true)
+	t.eq(#effects(out, "fetch"), 0)
+	action(s, "queue-page", "-1"); t.eq(s.selected, queue[1].id)
+end)
+
 t.done()

@@ -136,9 +136,17 @@ export type RelatedTopic = { id: string, title: string, settled_at: string, reas
 -- One accepted change to a topic's understanding, pointing at the exact source
 -- message it was derived from. `at` is the source message time, never local now.
 -- Both evidence ids are checked against the topic's own buckets, so the UI can
--- always show the real conversation behind the claim.
+-- always show the real conversation behind the claim. `seq` is the durable
+-- acceptance identity, assigned once and never reused, so a reader checkpoint
+-- survives equal source times and the bounded history cap.
 export type ProgressEvidence = { chat_id: string, message_id: string }
-export type ProgressEntry = { summary: string, at: string, evidence: { ProgressEvidence } }
+export type ProgressEntry = { summary: string, at: string, evidence: { ProgressEvidence }, seq: number? }
+
+-- The reader's bookmarks over the observed feed. Shelf ids are storage format.
+export type Shelf = "all" | "following" | "shelved"
+-- `until_progress` is cleared by the next accepted change; `always` waits for an
+-- explicit restore. Persisted strings.
+export type Shelved = "until_progress" | "always"
 
 export type ReplyStatus = "handoff" | "replied" | "dismissed"
 
@@ -178,6 +186,15 @@ export type Topic = {
 	-- understanding. Absent on topics whose history predates it: migration and
 	-- ordinary observation never invent entries.
 	progress: { ProgressEntry }?,
+	-- The durable high-water acceptance identity. Never lowered, so trimmed
+	-- entries keep their identity meaningful for the reader checkpoint.
+	progress_seq: number?,
+	-- The highest progress `seq` the reader has seen. nil means no checkpoint:
+	-- the existing trail is the baseline and newly accepted changes are new.
+	read_progress: number?,
+	-- Reader bookmarks over the feed; never used for scope or authorization.
+	followed: boolean?,
+	shelved: Shelved?,
 	resolution_hint: string?,
 	reply_targets: { ReplyTarget },
 
@@ -261,6 +278,10 @@ export type Model = {
 	view: string,
 	-- 全部 / 涉及我 / 仅群发现 / 跨群, applied on top of the stage view.
 	filter: string,
+	-- Reader shelf: 全部议题 / 关注 / 已收起. Persisted; independent of `filter`.
+	shelf: Shelf,
+	-- Which topic has its progress-expansion open. Transient, never saved.
+	more_for: string?,
 	-- Right pane: per-chat groups or one timeline.
 	thread_view: string,
 	-- Selected reply target inside the selected topic. Persisted.

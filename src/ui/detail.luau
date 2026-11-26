@@ -74,7 +74,7 @@ end
 local function progress_block(item: any, facts: any?): any
 	local current = if facts and facts.current_progress then facts.current_progress else views.current_progress(item)
 	local children: { any } = {
-		line({ t("有据进展", "strong") }, { key = "head", role = "fl.progress.title" }),
+		line({ t("当前进展", "strong") }, { key = "head", role = "fl.progress.title" }),
 	}
 	if current then
 		local short, full = time.format(current.at)
@@ -93,20 +93,20 @@ local function progress_block(item: any, facts: any?): any
 	return ui.node("col", { key = "progress", role = "fl.progress", gap = "sm" }, children)
 end
 
+-- Only the entries before the current understanding. The newest accepted change
+-- is shown above as 当前进展, so repeating it here would duplicate the same
+-- conclusion.
 local function history(item: any, facts: any?): any?
-	if facts then
-		if #(facts.progress or {}) < 2 then return nil end
-	elseif #(item.progress or {}) < 2 then
-		return nil
-	end
 	local entries = if facts and facts.progress then facts.progress else views.progress(item)
+	local older = #entries - 1
+	if older < 1 then return nil end
 	local rows: { any } = {}
-	for i, entry in entries do
+	for i = 1, older do
+		local entry = entries[i]
 		local short, full = time.format(entry.at)
 		local sources = views.progress_sources(item, entry)
 		local head: { any } = { t(if short ~= "" then short else entry.at, "muted") }
 		if sources[1] then table.insert(head, t(" · " .. sources[1].chat_name, "muted")) end
-		if i == #entries then table.insert(head, t(" · 当前", "accent")) end
 		local children: { any } = {
 			line(head, { role = "fl.progress.meta", title = full }),
 			line({ markup.clean(entry.summary) }, { role = "fl.progress.summary" }),
@@ -116,22 +116,73 @@ local function history(item: any, facts: any?): any?
 		end
 		table.insert(rows, ui.node("col", { key = "p" .. tostring(i), role = "fl.progress.entry", gap = "xs" }, children))
 	end
-	return folded("progress-history", "进展记录 · " .. tostring(#entries), rows, true)
+	return folded("progress-history", "进展记录 · " .. tostring(older), rows, true)
 end
 
-local function summary(item: any): any
+-- Reader bookmarks live next to the topic they describe: a quiet star toggles
+-- 关注, and 更多 opens the two hide durations plus restore. Both only change
+-- the list; the topic keeps being observed.
+local function actions(item: any, model: any): any
+	return ui.node("row", { key = "actions", role = "fl.detail.actions", gap = "xs", wrap = true }, {
+		ui.button(if item.followed then "★" else "☆", {
+			key = "follow", size = "sm", variant = "quiet",
+			on = item.followed == true,
+			role = if item.followed then "fl.follow.on" else "fl.follow",
+			title = if item.followed then "取消关注" else "关注",
+			actions = { click = "follow=" .. item.id },
+		}),
+		ui.button("··· 更多", {
+			key = "more", size = "sm", variant = "quiet", on = model.more_for == item.id,
+			role = if model.more_for == item.id then "fl.more.open" else "fl.more",
+			actions = { click = "more=" .. item.id },
+		}),
+	})
+end
+
+local function menu_button(item: any, label: string, key: string, act: string): any
+	return ui.button(label, {
+		key = key, size = "sm", variant = "quiet", role = "fl.more.item",
+		actions = { click = act .. "=" .. item.id },
+	})
+end
+
+local function more_menu(item: any): any
+	local options = {}
+	if item.shelved then
+		table.insert(options, menu_button(item, "恢复显示", "restore", "restore"))
+	end
+	if item.shelved ~= "until_progress" then
+		table.insert(options, menu_button(item, "收起至下次进展", "until", "shelve-until"))
+	end
+	if item.shelved ~= "always" then
+		table.insert(options, menu_button(item, "一直收起", "always", "shelve-always"))
+	end
+	return ui.node("col", { key = "more", role = "fl.more.menu", gap = "xs" }, {
+		ui.node("row", { key = "items", role = "fl.more.items", gap = "xs", wrap = true }, options),
+		line({ t("收起后仍会记录新进展。", "muted") }, { key = "hint", role = "fl.more.hint" }),
+	})
+end
+
+local function summary(item: any, model: any?, interactive: boolean): any
 	local parts = {}
 	table.insert(parts, if item.involvement == "ambient" then "仅群发现" else "涉及我")
 	table.insert(parts, tostring(#buckets(item)) .. " 个会话")
 	table.insert(parts, tostring(message_count(item)) .. " 条消息")
 	local who = participants(item, 3)
 	if who ~= "" then table.insert(parts, who) end
+	if item.shelved == "until_progress" then
+		table.insert(parts, "已收起 · 有进展时恢复")
+	elseif item.shelved == "always" then
+		table.insert(parts, "已收起 · 手动恢复")
+	end
 	local short, full = time.format(views.latest(item))
 	if short ~= "" then table.insert(parts, "最近消息 " .. short) end
-	return ui.node("col", { key = "summary", role = "fl.summary", gap = "xs" }, {
+	local children: { any } = {
 		line({ t(topic_title(item), "strong") }, { key = "title", role = "fl.summary.title" }),
 		line({ t(table.concat(parts, " · "), "muted") }, { key = "meta", role = "fl.summary.meta", title = full }),
-	})
+	}
+	if interactive and model then table.insert(children, actions(item, model)) end
+	return ui.node("col", { key = "summary", role = "fl.summary", gap = "xs" }, children)
 end
 
 local function chips(item: any): any?
@@ -176,7 +227,7 @@ end
 -- without becoming the editable selection.
 function detail.preview(_model: any, item: any): any
 	return ui.node("col", { key = "preview", role = "fl.preview", gap = "sm" }, {
-		summary(item),
+		summary(item, nil, false),
 		progress_block(item, nil),
 	})
 end
@@ -188,10 +239,9 @@ function detail.render(model: any, facts: any, wide: boolean): any
 			line({ t("选择一个议题，查看当前进展、变化记录和跨群原始证据。", "muted") }, { role = "fl.empty" }),
 		})
 	end
-	local children: { any } = {
-		summary(item),
-		progress_block(item, facts),
-	}
+	local children: { any } = { summary(item, model, true) }
+	if model.more_for == item.id then table.insert(children, more_menu(item)) end
+	table.insert(children, progress_block(item, facts))
 	local log = history(item, facts)
 	if log then table.insert(children, log) end
 	local chat_row = chips(item)

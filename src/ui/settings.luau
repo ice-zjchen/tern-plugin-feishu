@@ -4,6 +4,12 @@ local ui, t, line = p.ui, p.t, p.line
 
 local settings = {}
 
+local choice_labels = {
+	chat_scope = { mentions_only = "仅强信号", recent_active = "最近活跃", all_unmuted = "非免打扰会话", whitelist = "指定会话" },
+	thinking = { default = "默认", off = "关闭", low = "低", medium = "中", high = "高" },
+	poll_minutes = { [0] = "关闭" },
+}
+
 local function field_row(model: any, field: any): any
 	local value = model.cfg.settings[field.id]
 	local current = model.settings_cursor == field.id
@@ -13,11 +19,12 @@ local function field_row(model: any, field: any): any
 	elseif field.kind == "choice" then
 		local buttons = {}
 		for i, choice in field.choices do
-			local label = if choice == "default" then "默认" else tostring(choice)
+			local labels = choice_labels[field.id]
+			local label = if labels and labels[choice] then labels[choice] else tostring(choice)
 			table.insert(buttons, ui.button(label, { key = tostring(i), size = "sm", on = choice == value, actions = { click = "set=" .. field.id .. ":" .. tostring(i) } }))
 		end
 		control = ui.node("row", { key = "c", justify = "between", gap = "md", wrap = true }, {
-			line(field.label),
+			line(field.label, { title = field.hint }),
 			ui.node("row", { key = "values", gap = "xs", wrap = true }, buttons),
 		})
 	else

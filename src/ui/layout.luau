@@ -1,6 +1,6 @@
 -- Workbench chrome for an observation surface: a heading, refresh/settings,
--- notices, phone pagination and the key hints. No stage tabs, no triage state
--- and no action buttons beyond refreshing, settings and pagination.
+-- notices, the phone's shelf/filter toolbar, pagination and the key hints. No
+-- stage tabs, no triage state and no per-topic workflow controls here.
 local p = require("./primitives")
 local keymap = require("../shared/keymap")
 local ui, t, line = p.ui, p.t, p.line
@@ -12,7 +12,7 @@ local function heading(model: any, facts: any): any
 		return line({ t("设置", "strong") }, { key = "title", role = "fl.header.title" })
 	end
 	local count = #(facts.queue or {})
-	local spans: { any } = { t("最新议题", "strong") }
+	local spans: { any } = { t("议题动态", "strong") }
 	if count > 0 then table.insert(spans, t(" · " .. tostring(count) .. " 个", "muted")) end
 	if (facts.running or 0) > 0 then table.insert(spans, t(" · AI 研判中 " .. tostring(facts.running), "muted")) end
 	return line(spans, { key = "title", role = "fl.header.title" })
@@ -44,15 +44,16 @@ local function notices(model: any, lines: { any })
 	end
 end
 
--- `compact` (a phone) puts the filters on their own toolbar line under the
--- heading. Everything else keeps one header line.
-function layout.header(model: any, facts: any, compact: boolean, lead: any?): any
+-- `compact` (a phone) puts the shelf switch and the source filters on two
+-- toolbar lines under the heading. Everything else keeps one header line; the
+-- desktop sidebar owns those controls instead.
+function layout.header(model: any, facts: any, compact: boolean, shelves: any?, filters: any?): any
 	local lines: { any } = {}
 	if compact then
 		table.insert(lines, ui.node("row", { key = "bar", role = "fl.bar.compact", justify = "between", gap = "sm" },
 			{ heading(model, facts), actions(model, true) }))
-		if lead then
-			table.insert(lines, ui.node("row", { key = "tools", role = "fl.toolbar", gap = "sm" }, { lead }))
+		if shelves or filters then
+			table.insert(lines, ui.node("col", { key = "tools", role = "fl.toolbar", gap = "xs" }, { shelves, filters }))
 		end
 	else
 		table.insert(lines, ui.node("row", { key = "bar", role = "fl.bar", justify = "between", gap = "md", wrap = true },
@@ -69,13 +70,9 @@ function layout.reader(model: any, facts: any): any
 	for i, item in facts.queue do
 		if item.id == model.selected then at = i end
 	end
-	local label = "议题"
-	for _, def in facts.filters or {} do
-		if def.id == (model.filter or "all") then label = def.label end
-	end
 	local lines: { any } = {
 		ui.node("row", { key = "bar", role = "fl.bar.reader", justify = "between", gap = "sm" }, {
-			ui.button("‹ " .. label, { key = "back", variant = "quiet", actions = { click = "back" } }),
+			ui.button("‹ 议题", { key = "back", variant = "quiet", actions = { click = "back" } }),
 			line({ t(tostring(at) .. " / " .. tostring(total), "muted") }, { key = "position", role = "fl.reader.position" }),
 			ui.node("row", { key = "steps", gap = "xs" }, {
 				ui.button("上一条", { key = "previous", variant = "quiet", disabled = at <= 1, actions = { click = "move=-1" } }),

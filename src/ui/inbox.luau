@@ -11,10 +11,10 @@ local ui, t, line = p.ui, p.t, p.line
 local inbox = {}
 
 -- Pane widths in cells. The evidence pane folds away before any of the three
--- columns gets squeezed; below TWO_PANES (a phone, about 690px) the list and
+-- columns gets squeezed; below TWO_PANES (a phone, about 720px) the list and
 -- the selected topic take turns on the whole pane.
 local THREE_PANES = 170
-local TWO_PANES = 80
+local TWO_PANES = 90
 local SHORT_HINTS = 110
 
 local function root(compact: boolean, children: { any }): any
@@ -47,18 +47,18 @@ local function overlay(model: any, item: any, compact: boolean): any
 end
 
 -- Phone width: the list, or the topic it opened with a way back.
-local function single(model: any, facts: any, cx: any): any
+local function single(model: any, facts: any): any
 	local dock = layout.dock(model, facts, "compact")
 	local layer = if facts.dialog_item then overlay(model, facts.dialog_item, true) else nil
 	if model.reading and facts.item then
 		return { main = root(true, { layout.reader(model, facts), detail.render(model, facts, false) }), dock = dock, layer = layer }
 	end
 	local middle = ui.node("col", { key = "middle", role = "fl.sidebar", gap = "none" }, {
-		queue.render(model, facts, math.max(12, cx.cols - 8)),
+		queue.render(model, facts),
 	})
 	local body = ui.node("col", { key = "body", role = "fl.layout.single", gap = "none" }, { middle })
 	return {
-		main = root(true, { layout.header(model, facts, true, queue.filters(model, facts)), body }),
+		main = root(true, { layout.header(model, facts, true, queue.shelves(model, facts), queue.filters(model, facts)), body }),
 		dock = dock, layer = layer,
 	}
 end
@@ -76,13 +76,14 @@ function inbox.render(model: any, facts: any, cx: any): any
 		}
 	end
 	if compact then
-		return single(model, facts, cx)
+		return single(model, facts)
 	end
 	local wide = cx.cols >= THREE_PANES
 	local narrow = density == "narrow"
 	local middle = ui.node("col", { key = "middle", role = "fl.sidebar", gap = "none" }, {
+		queue.shelves(model, facts),
 		queue.filters(model, facts),
-		queue.render(model, facts, if narrow then 36 else 44),
+		queue.render(model, facts),
 	})
 	local parts: { any } = { middle, detail.render(model, facts, wide) }
 	if wide and facts.item then

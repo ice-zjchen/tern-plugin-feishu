@@ -23,7 +23,6 @@ export type Event = { type: string, [string]: any }
 local update = {}
 local CLUSTER_DEBOUNCE = 45
 local STOPPED = "已手动停止分析。"
-local FILTERS = { all = true, mine = true, ambient = true, cross = true }
 
 local function emit(out: { Effect }, effect: any)
 	table.insert(out, effect)
@@ -51,21 +50,18 @@ local function may_observe(model: Model): boolean
 end
 
 local function selection(model: Model): views.Selection
-	return { view = model.view, person = model.person, filter = model.filter,
-		bot_profile = model.cfg.settings.bot_profile }
+	return { view = "observed", filter = model.filter, shelf = model.shelf }
 end
 
 local function current(model: Model): Topic?
 	local m = topic.find(model, model.selected)
 	if not m then return nil end
-	local sel = selection(model)
-	sel.view, sel.person = "observed", nil
-	return if views.shows(sel, m) then m else nil
+	return if views.shows(selection(model), m) then m else nil
 end
 
 -- The default feed: every non-hidden ordinary topic in newest-first order.
 local function queue(model: Model): { Topic }
-	return views.observed(model.topics, model.filter)
+	return views.visible(model.topics, selection(model))
 end
 
 local function index_of(list: { Topic }, id: string?): number
@@ -81,6 +77,7 @@ local function reselect(model: Model, near: number?)
 		if m.id == model.selected then return end
 	end
 	local m = shown[math.clamp(near or 1, 1, math.max(1, #shown))]
+	model.more_for, model.reading = nil, nil
 	model.selected = if m then m.id else nil
 	model.draft_cursor = 0
 end
@@ -191,10 +188,14 @@ local function select_item(model: Model, id: string, out: { Effect })
 		model.marked = {}
 	end
 	model.selected = id
+	model.more_for = nil
 	model.target = nil
 	if model.mode then focus(model, nil, out) end
 	local m = current(model)
-	if m then show_images(model, m, out) end
+	if m then
+		topic.mark_read(m)
+		show_images(model, m, out)
+	end
 end
 
 -- The same source key is used by fetching and has_more; a cursor belongs to its lookback.
@@ -846,6 +847,42 @@ end
 local function action(model: Model, event: Event, out: { Effect })
 	local name, value = event.name, event.value
 	local m = current(model)
+	if name ~= "more" then model.more_for = nil end
+	if name == "queue-page" then
+		local direction = if value == "1" then 1 elseif value == "-1" then -1 else 0
+		if direction == 0 or model.dialog or model.page then return end
+		local shown = queue(model)
+		local at = index_of(shown, model.selected)
+		local first = ((at - 1) // views.PAGE_SIZE + direction) * views.PAGE_SIZE + 1
+		if first >= 1 and first <= #shown then
+			model.selected, model.reading = shown[first].id, nil
+		end
+		return
+	end
+	if name == "shelf" then
+		if not views.shelf_known(value) then return end
+		model.shelf, model.reading = value, nil
+		reselect(model, 1)
+		return
+	end
+	if name == "follow" or name == "more" or name == "shelve-until" or name == "shelve-always" or name == "restore" then
+		if type(value) ~= "string" or model.page or model.dialog then return end
+		local target = topic.find(model, value)
+		if not target or not views.shows(selection(model), target) then return end
+		if name == "more" then
+			if target == m then model.more_for = if model.more_for == value then nil else value end
+			return
+		elseif name == "follow" then
+			target.followed = if target.followed then nil else true
+		elseif name == "restore" then
+			target.shelved = nil
+		else
+			target.shelved = if name == "shelve-until" then "until_progress" else "always"
+		end
+		-- Preferences affect the reader's list, never the topic's revision, sources or routing.
+		if target == m and not views.shows(selection(model), target) then reselect(model, nil) end
+		return
+	end
 	if name == "view" then
 		if not views.known(value) then return end
 		model.page = nil
@@ -855,7 +892,7 @@ local function action(model: Model, event: Event, out: { Effect })
 		model.command, model.command_cursor, model.flash = "", 0, nil
 		reselect(model, 1)
 	elseif name == "filter" then
-		if type(value) ~= "string" or not FILTERS[value] then return end
+		if not views.filter_known(value) then return end
 		model.filter = value
 		model.selected, model.reading = nil, nil
 		reselect(model, 1)
@@ -885,11 +922,25 @@ local function action(model: Model, event: Event, out: { Effect })
 		if r then change_rule(model, value, { name = r.name, mode = if r.mode == "hide" then "manual" else "hide" }, out) end
 	elseif name == "close-thread" then model.dialog = nil
 	elseif name == "back" then model.reading = nil
-	elseif name == "related" then
-		if type(value) == "string" and topic.find(model, value) then model.dialog = value end
-	elseif not m then return
-	elseif name == "open-thread" then focus(model, nil, out); model.dialog = m.id
-	elseif name == "open-evidence" then open_evidence(model, m, value, out)
+	elseif name == "related" and type(value) == "string" then
+		local source = topic.find(model, model.dialog) or m
+		local target = topic.find(model, value)
+		if source and target and not target.hidden and not topic.protected(target) then
+			for _, ref in source.related_topics do
+				if ref.id == target.id then
+					model.dialog = target.id
+					topic.mark_read(target)
+					break
+				end
+			end
+		end
+	elseif name == "open-evidence" then
+		local source = topic.find(model, model.dialog) or m
+		if source and not source.hidden and not topic.protected(source) then open_evidence(model, source, value, out) end
+	elseif name == "open-thread" and m then
+		focus(model, nil, out)
+		model.dialog = m.id
+		topic.mark_read(m)
 	end
 end
 
@@ -938,7 +989,10 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		end
 	elseif ty == "move" then
 		local shown = queue(model)
-		if #shown > 0 then select_item(model, shown[math.clamp(index_of(shown, model.selected) + event.direction, 1, #shown)].id, out) end
+		if #shown > 0 then
+			select_item(model, shown[math.clamp(index_of(shown, model.selected) + event.direction, 1, #shown)].id, out)
+			model.reading = true
+		end
 	elseif ty == "focus" then
 		if event.mode == "setting" and schema.known(event.setting) then
 			model.settings_cursor = event.setting
@@ -1233,12 +1287,19 @@ function update.facts(model: Model): any
 	for _, v in views.LIST do
 		table.insert(defs, { id = v.id, label = if v.id == "bot" then views.bot_label(model.cfg.bot_name) else v.label, count = counts[v.id] })
 	end
+	local sel = selection(model)
+	local counts_by_shelf = views.shelf_counts(model.topics, sel)
+	local shelves = {
+		{ id = "all", label = "全部议题", count = counts_by_shelf.all },
+		{ id = "following", label = "关注", count = counts_by_shelf.following },
+		{ id = "shelved", label = "已收起", count = counts_by_shelf.shelved },
+	}
 	local filters = {}
 	for _, f in views.FILTERS do
-		table.insert(filters, {
-			id = f.id, label = f.label,
-			count = #views.visible(model.topics, { view = "observed", filter = f.id, bot_profile = model.cfg.settings.bot_profile }),
-		})
+		sel.filter = f.id
+		local count = 0
+		for _, it in model.topics do if views.shows(sel, it) then count += 1 end end
+		table.insert(filters, { id = f.id, label = f.label, count = count })
 	end
 	for _, t in model.topics do if t.analysis.phase == "running" then running += 1 end end
 	local m = current(model)
@@ -1247,8 +1308,8 @@ function update.facts(model: Model): any
 	local progress = if m then views.progress(m) else {}
 	local current_progress = if m then views.current_progress(m) else nil
 	return {
-		running = running, views = defs, filters = filters,
-		queue = views.observed(model.topics, model.filter),
+		running = running, views = defs, filters = filters, shelves = shelves,
+		queue = queue(model),
 		has_more = update.has_more(model),
 		item = m, dialog_item = dialog,
 		progress = progress, current_progress = current_progress,

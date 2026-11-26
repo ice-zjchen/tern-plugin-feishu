@@ -711,4 +711,208 @@ t.test("merge unions progress chronologically and drops replays", function()
 	t.eq(dst.progress[2].summary, "乙")
 end)
 
+t.test("progress identity survives equal source times, replays and the history cap", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	-- A new topic opens read: its first accepted change is the only thing to badge.
+	t.eq(views.has_new_progress(made), false)
+	t.eq(made.read_progress, 0)
+	local first = { summary = "首次", evidence = { { chat_id = "c1", message_id = "m1" } } }
+	t.eq(topic.commit_progress(made, { first }), 1)
+	t.eq(views.has_new_progress(made), true)
+	topic.mark_read(made)
+	t.eq(views.has_new_progress(made), false)
+	-- Replaying exactly the accepted change never looks like progress.
+	t.eq(topic.commit_progress(made, { first }), 0)
+	t.eq(views.has_new_progress(made), false)
+	-- Equal source minute but a different accepted change still advances.
+	t.eq(topic.commit_progress(made, {
+		{ summary = "同刻更新", evidence = { { chat_id = "c1", message_id = "m1" } } },
+	}), 1)
+	t.eq(views.has_new_progress(made), true)
+	local second_seq = made.progress_seq
+	assert(second_seq)
+	t.eq(second_seq, 2)
+	topic.mark_read(made)
+	t.eq(views.has_new_progress(made), false)
+	-- Beyond the bounded trail the read entry is trimmed, yet newer identity wins.
+	local entries = {}
+	for index = 1, 40 do
+		table.insert(entries, {
+			summary = "变化" .. tostring(index),
+			evidence = { { chat_id = "c1", message_id = "m1" } },
+		})
+	end
+	t.eq(topic.commit_progress(made, entries), 40)
+	assert(made.progress and made.progress_seq)
+	t.eq(#made.progress, topic.MAX_PROGRESS)
+	t.eq(made.progress_seq, 42)
+	t.eq(views.has_new_progress(made), true)
+	topic.mark_read(made)
+	t.eq(made.read_progress, 42)
+	t.eq(views.has_new_progress(made), false)
+	-- A later replay still cannot move the checkpoint or the badge.
+	t.eq(topic.commit_progress(made, { { summary = "变化40", evidence = { { chat_id = "c1", message_id = "m1" } } } }), 0)
+	t.eq(views.has_new_progress(made), false)
+end)
+
+t.test("shelf membership is orthogonal to source filters and time order", function()
+	local s = model()
+	local plain = add_topic(s, "plain", { time = "2026-11-01 10:00" })
+	local followed = add_topic(s, "follow", { time = "2026-11-01 10:05", mention = true })
+	followed.followed = true
+	local collapsed = add_topic(s, "later", { time = "2026-11-01 10:10", mention = true })
+	collapsed.followed, collapsed.shelved = true, "always"
+	local hidden = add_topic(s, "hidden", { time = "2026-11-01 10:15", mention = true })
+	hidden.hidden, hidden.followed = true, true
+	local protected = add_topic(s, "bot", { time = "2026-11-01 10:20", mention = true })
+	protected.bot_profile, protected.followed = "profile", true
+	t.eq(plain.hidden, false)
+
+	-- The default shelf is the uncollapsed feed, still newest-first by evidence.
+	local all = views.visible(s.topics, { view = "observed", filter = "all" })
+	t.eq(#all, 2)
+	t.eq(all[1].id, "follow")
+	t.eq(all[2].id, "plain")
+	local following = views.visible(s.topics, { view = "observed", filter = "all", shelf = "following" })
+	t.eq(#following, 1)
+	t.eq(following[1].id, "follow")
+	local shelved = views.visible(s.topics, { view = "observed", filter = "all", shelf = "shelved" })
+	t.eq(#shelved, 1)
+	t.eq(shelved[1].id, "later")
+	-- A followed topic is never double-listed: collapsing removes it from 关注.
+	t.eq(views.shows({ view = "observed", filter = "all", shelf = "following" }, collapsed), false)
+
+	-- The source filter still applies inside every shelf.
+	t.eq(#views.visible(s.topics, { view = "observed", filter = "mine", shelf = "shelved" }), 1)
+	t.eq(#views.visible(s.topics, { view = "observed", filter = "ambient", shelf = "following" }), 0)
+
+	-- Counts follow the same source filter, ignore the selected shelf, and never
+	-- count hidden or protected command topics.
+	local counts = views.shelf_counts(s.topics, { view = "observed", filter = "all" })
+	t.eq(counts.all, 2)
+	t.eq(counts.following, 1)
+	t.eq(counts.shelved, 1)
+	local with_shelf = views.shelf_counts(s.topics, { view = "observed", filter = "all", shelf = "shelved" })
+	t.eq(with_shelf.all, 2)
+	t.eq(with_shelf.following, 1)
+	t.eq(with_shelf.shelved, 1)
+	local mine_counts = views.shelf_counts(s.topics, { view = "observed", filter = "mine" })
+	t.eq(mine_counts.all, 1)
+	t.eq(mine_counts.following, 1)
+	t.eq(mine_counts.shelved, 1)
+	local ambient_counts = views.shelf_counts(s.topics, { view = "observed", filter = "ambient" })
+	t.eq(ambient_counts.all, 1)
+	t.eq(ambient_counts.following, 0)
+	t.eq(ambient_counts.shelved, 0)
+	-- The bot view keeps its own profile slice on every shelf.
+	t.eq(#views.visible(s.topics, {
+		view = "bot", filter = "all", shelf = "all", bot_profile = "profile",
+	}), 1)
+end)
+
+t.test("until_progress clears only on an accepted latest change; always waits for restore", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	topic.add_message(made, message("m0", { time = "2026-11-01 09:00" }), { trigger = true })
+	topic.add_message(made, message("m2", { time = "2026-11-01 10:02" }), { trigger = true })
+	local first = { summary = "首次", evidence = { { chat_id = "c1", message_id = "m1" } } }
+	t.eq(topic.commit_progress(made, { first }), 1)
+	made.shelved = "until_progress"
+	-- Replays, out-of-order evidence and unsupported claims never wake it.
+	t.eq(topic.commit_progress(made, { first }), 0)
+	t.eq(made.shelved, "until_progress")
+	t.eq(topic.commit_progress(made, {
+		{ summary = "更早", evidence = { { chat_id = "c1", message_id = "m0" } } },
+	}), 0)
+	t.eq(made.shelved, "until_progress")
+	t.eq(topic.commit_progress(made, {
+		{ summary = "编造", evidence = { { chat_id = "c1", message_id = "missing" } } },
+	}), 0)
+	t.eq(made.shelved, "until_progress")
+	-- A real accepted change — even at the same source minute — restores it.
+	t.eq(topic.commit_progress(made, {
+		{ summary = "同刻新进展", evidence = { { chat_id = "c1", message_id = "m1" } } },
+	}), 1)
+	t.eq(made.shelved, nil)
+	-- Permanently collapsed survives accepted progress until an explicit restore.
+	made.shelved = "always"
+	t.eq(topic.commit_progress(made, {
+		{ summary = "再次进展", evidence = { { chat_id = "c1", message_id = "m2" } } },
+	}), 1)
+	t.eq(made.shelved, "always")
+end)
+
+t.test("reading a topic moves only the checkpoint, never work or unread state", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	judged(made, "reply")
+	made.disposition = "doing"
+	made.is_read = false
+	made.revision = 5
+	made.context_epoch = 7
+	made.task = { phase = "working", new_messages = 2, request_id = 9, revision = 1 }
+	local task = made.task
+	assert(task)
+	t.eq(topic.commit_progress(made, {
+		{ summary = "进展", evidence = { { chat_id = "c1", message_id = "m1" } } },
+	}), 1)
+	t.eq(views.has_new_progress(made), true)
+	topic.mark_read(made)
+	t.eq(made.read_progress, made.progress_seq)
+	t.eq(views.has_new_progress(made), false)
+	t.eq(made.disposition, "doing")
+	t.eq(made.task, task)
+	t.eq(task.new_messages, 2)
+	t.eq(made.revision, 5)
+	t.eq(made.context_epoch, 7)
+	t.eq(made.is_read, false)
+	t.eq(status.unread(made), true)
+end)
+
+t.test("a repeated current state never badges; a real reversal does", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	topic.add_message(made, message("m2", { chat_id = "c2", time = "2026-11-01 10:02" }), { trigger = true })
+	topic.add_message(made, message("m3", { time = "2026-11-01 10:04" }), { trigger = true })
+	topic.add_message(made, message("m4", { chat_id = "c2", time = "2026-11-01 10:04" }), { trigger = true })
+	local function progress(summary: string, chat_id: string, message_id: string): any
+		return { summary = summary, evidence = { { chat_id = chat_id, message_id = message_id } } }
+	end
+	t.eq(topic.commit_progress(made, { progress("灰度中", "c1", "m1") }), 1)
+	topic.mark_read(made)
+	local seq = made.progress_seq
+	assert(seq)
+	local trail = made.progress
+	assert(trail)
+	-- The same reported state from another source, with different evidence and a
+	-- later source time, is still the same state: no entry, badge or wake.
+	made.shelved = "until_progress"
+	t.eq(topic.commit_progress(made, { progress("灰度中", "c2", "m2") }), 0)
+	t.eq(made.progress_seq, seq)
+	t.eq(#trail, 1)
+	t.eq(made.shelved, "until_progress")
+	t.eq(views.has_new_progress(made), false)
+	-- A real change is material and clears the until-progress collapse.
+	t.eq(topic.commit_progress(made, { progress("已回滚", "c1", "m1") }), 1)
+	t.eq(made.shelved, nil)
+	t.eq(views.has_new_progress(made), true)
+	topic.mark_read(made)
+	-- A→B→A is a real reversal, not a duplicate of the earlier A.
+	t.eq(topic.commit_progress(made, { progress("灰度中", "c2", "m2") }), 1)
+	local latest = topic.current_progress(made)
+	assert(latest)
+	t.eq(latest.summary, "灰度中")
+	t.eq(views.has_new_progress(made), true)
+	-- One batch applies the same rule in source-time order.
+	t.eq(topic.commit_progress(made, {
+		progress("灰度中", "c1", "m3"),
+		progress("发布完成", "c1", "m3"),
+		progress("发布完成", "c2", "m4"),
+	}), 1)
+	local settled = topic.current_progress(made)
+	assert(settled)
+	t.eq(settled.summary, "发布完成")
+end)
+
 t.done()

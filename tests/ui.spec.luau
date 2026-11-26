@@ -1,7 +1,7 @@
 --!strict
--- The observation surface's pure UI contract: browsing filters, the shortcuts
--- that survive, blocked action shortcuts, event decoding, and the read-only
--- progress projection the queue and detail use.
+-- The observation surface's pure UI contract: shelves, browsing filters, the
+-- shortcuts that survive, blocked action shortcuts, both native row event
+-- shapes, and the read-only progress projection the queue and detail use.
 local t = require("./t")
 local keymap = require("../src/shared/keymap")
 local ids = require("../src/ui/ids")
@@ -10,7 +10,7 @@ local views = require("../src/core/views")
 
 local function model(over: any?): any
 	local m = {
-		cfg = { settings = {} }, view = "observed", filter = "all", thread_view = "chat",
+		cfg = { settings = {} }, view = "observed", filter = "all", shelf = "all", thread_view = "chat",
 		command = "", command_cursor = 0, draft_cursor = 0, marked = {},
 	}
 	for key, value in over or {} do m[key] = value end
@@ -60,6 +60,13 @@ t.test("q cycles the involvement filter and wraps", function()
 	t.eq(input.key(model(), { text = "q" }).name, "filter")
 end)
 
+t.test("s cycles the shelf and wraps", function()
+	t.eq(input.key(model(), { text = "s" }).name, "shelf")
+	t.eq(input.key(model(), { text = "s" }).value, "following")
+	t.eq(input.key(model({ shelf = "following" }), { text = "s" }).value, "shelved")
+	t.eq(input.key(model({ shelf = "shelved" }), { text = "s" }).value, "all")
+end)
+
 t.test("t toggles the evidence view between groups and timeline", function()
 	local chat = input.key(model(), { text = "t" })
 	t.eq(chat.name, "thread-view")
@@ -73,6 +80,7 @@ t.test("browsing, refresh and settings shortcuts decode", function()
 	t.eq((keymap.action("f5")), "refresh")
 	t.eq((keymap.action(",")), "settings")
 	t.eq((keymap.action("q")), "filter")
+	t.eq((keymap.action("s")), "shelf")
 	t.eq((keymap.action("t")), "thread-view")
 	t.eq(input.key(model(), { text = "m" }).name, "load-more")
 	t.eq(input.key(model(), { text = "R" }).name, "refresh")
@@ -80,7 +88,7 @@ t.test("browsing, refresh and settings shortcuts decode", function()
 end)
 
 t.test("no inbox, reply, task, archive or triage shortcut survives", function()
-	for _, key in { "a", "e", "o", "r", "c", "s", "x", "u", "*", "M", "S", "[", "]", "h", "p", "g", "i", "n", "/", "1", "5", "enter" } do
+	for _, key in { "a", "e", "o", "r", "c", "x", "u", "*", "M", "S", "[", "]", "h", "p", "g", "i", "n", "/", "1", "5", "enter" } do
 		t.eq(keymap.action(key), nil, "keymap " .. key)
 		t.eq(input.key(model(), { text = key }), nil, "input " .. key)
 	end
@@ -89,6 +97,7 @@ end)
 t.test("dock hints describe only observation keys", function()
 	local hints = table.concat(keymap.hints(nil, false), ",")
 	t.eq(string.find(hints, "q 筛选", 1, true) ~= nil, true)
+	t.eq(string.find(hints, "s 切换列表", 1, true) ~= nil, true)
 	t.eq(string.find(hints, "t 按群/时间线", 1, true) ~= nil, true)
 	t.eq(string.find(hints, "m 加载更早", 1, true) ~= nil, true)
 	t.eq(string.find(hints, "R 刷新", 1, true) ~= nil, true)
@@ -98,28 +107,53 @@ t.test("dock hints describe only observation keys", function()
 	end
 	local narrow = table.concat(keymap.hints(nil, true), ",")
 	t.eq(string.find(narrow, "q 筛选", 1, true) ~= nil, true)
+	t.eq(string.find(narrow, "s 切换列表", 1, true) ~= nil, true)
 	t.eq(string.find(narrow, "t 按群/时间线", 1, true) ~= nil, true)
 	t.eq(string.find(narrow, "m 加载更早", 1, true), nil)
 	t.eq(string.find(narrow, "R 刷新", 1, true), nil)
 end)
 
 t.test("queue selection and activation read in place instead of jumping out", function()
-	local select_event = input.event(model(), { ev = "select", item = ids.QUEUE_PREFIX .. "topic-1" })
+	local select_event = input.event(model(), { ev = "select", item = "topic-1" })
 	t.eq(select_event.type, "select")
 	t.eq(select_event.id, "topic-1")
 	t.eq(select_event.open, false)
-	local open = input.event(model(), { ev = "activate", item = ids.QUEUE_PREFIX .. "topic-1" })
+	local open = input.event(model(), { ev = "activate", item = "topic-1" })
 	t.eq(open.type, "select")
 	t.eq(open.open, false)
-	t.eq(input.event(model(), { ev = "select", item = "main.body.left.other" }), nil)
+	t.eq(input.event(model(), { ev = "select", item = "" }), nil)
+	t.eq(input.event(model(), { ev = "select", item = nil }), nil)
+end)
+
+t.test("row bookmarks decode the table cell and the action button shapes", function()
+	-- ButtonCell: act + row id in `item`, no value.
+	local cell = input.event(model(), { ev = "action", act = "follow", item = "om/legacy id" })
+	t.eq(cell.name, "follow")
+	t.eq(cell.value, "om/legacy id")
+	-- Ordinary action button: action encodes the topic id in `value`.
+	local button = input.event(model(), { ev = "action", act = "more", value = "t1760-3" })
+	t.eq(button.name, "more")
+	t.eq(button.value, "t1760-3")
+	-- Both hide durations and restore carry the same id either way.
+	for _, act in { "shelve-until", "shelve-always", "restore" } do
+		t.eq(input.event(model(), { ev = "action", act = act, value = "om_legacy" }).value, "om_legacy")
+	end
+	t.eq(input.event(model(), { ev = "action", act = "follow" }), nil)
+	-- A value is not a topic id for a row cell action that also has item.
+	t.eq(input.event(model(), { ev = "action", act = "follow", item = "item-id", value = "value-id" }).value, "item-id")
 end)
 
 t.test("only observation actions pass through", function()
-	for _, act in { "filter", "thread-view", "refresh", "load-more", "settings", "set", "rule-del", "open-chat", "open-evidence", "related", "open-thread", "back", "close-thread" } do
+	for _, act in { "filter", "thread-view", "refresh", "load-more", "settings", "set", "rule-del", "open-chat", "open-evidence", "related", "open-thread", "back", "close-thread", "close-more" } do
 		local event = input.event(model(), { ev = "action", act = act, value = "v" })
 		t.eq(event.name, act)
 		t.eq(event.value, "v")
 	end
+	t.eq(input.event(model(), { ev = "action", act = "shelf", value = "following" }).name, "shelf")
+	t.eq(input.event(model(), { ev = "action", act = "shelf", value = "following" }).value, "following")
+	t.eq(input.event(model(), { ev = "action", act = "queue-page", value = "1" }).name, "queue-page")
+	t.eq(input.event(model(), { ev = "action", act = "queue-page", value = "1" }).value, "1")
+	t.eq(input.event(model(), { ev = "action", act = "queue-page", value = "-1" }).value, "-1")
 	t.eq(input.event(model(), { ev = "action", act = "move", value = "-1" }).direction, -1)
 	for _, act in { "handoff-target", "mute", "archive", "mark", "merge", "primary", "copy", "snooze", "split", "confirm-target", "cite", "stop", "undo" } do
 		t.eq(input.event(model(), { ev = "action", act = act, value = "v" }), nil, act)
@@ -128,11 +162,18 @@ end)
 
 t.test("an open overlay owns Escape and closes without leaving the topic", function()
 	t.eq(input.key(model({ dialog = "t1" }), { name = "escape" }).name, "close-thread")
+	t.eq(input.key(model({ dialog = "t1", more_for = "t1" }), { name = "escape" }).name, "close-thread")
 	t.eq(input.key(model({ dialog = "t1" }), { text = "a" }), nil)
 	t.eq(input.event(model({ dialog = "t1" }), { ev = "action", act = "close-thread" }).name, "close-thread")
 	t.eq(input.event(model({ dialog = "t1" }), { ev = "action", act = "refresh" }), nil)
 	t.eq(input.event(model({ dialog = "t1" }), { ev = "action", act = "open-evidence", value = "c1:m1" }).name, "open-evidence")
 	t.eq(input.event(model({ dialog = "t1" }), { ev = "action", act = "thread-view", value = "timeline" }).name, "thread-view")
+end)
+
+t.test("Escape closes the selected topic's more menu before leaving it", function()
+	t.eq(input.key(model({ more_for = "t1" }), { name = "escape" }).name, "close-more")
+	t.eq(input.key(model({ more_for = "t1", reading = true }), { name = "escape" }).name, "close-more")
+	t.eq(input.key(model({ reading = true }), { name = "escape" }).name, "back")
 end)
 
 t.test("settings focuses only known fields", function()
@@ -197,6 +238,22 @@ t.test("the observed feed lists archived topics newest first and drops hidden on
 	local counts = views.counts(listed :: any, "profile")
 	t.eq(counts.observed, 2)
 	t.eq(counts.bot, 1)
+end)
+
+t.test("the new badge follows accepted progress past the reader checkpoint", function()
+	local t1 = topic({
+		progress = {
+			{ summary = "开始核对", at = "2026-11-26 09:10", seq = 1, evidence = {} },
+			{ summary = "已同步结论", at = "2026-11-26 10:00", seq = 2, evidence = {} },
+		},
+		progress_seq = 2, read_progress = 1,
+	})
+	t.eq(views.has_new_progress(t1), true)
+	t1.read_progress = 2
+	t.eq(views.has_new_progress(t1), false)
+	-- No checkpoint on a legacy topic means its existing trail is the baseline.
+	t1.read_progress = nil
+	t.eq(views.has_new_progress(t1), false)
 end)
 
 t.done()
