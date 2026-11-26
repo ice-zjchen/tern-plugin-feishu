@@ -115,33 +115,15 @@ function views.shows(sel: Selection, t: Topic): boolean
 	return view.holds(t)
 end
 
--- Queue order: tasks waiting on you, then what to work on, what to answer, the
--- rest; within each, by priority, unread first, newest first.
-local function group(t: Topic): number
-	local state = status.of(t)
-	return if status.task_needs_me(t) then 0 elseif state == "deep" then 1 elseif state == "reply" then 2 else 3
-end
-
-local function rank(t: Topic): number
-	local j = t.analysis.judgment
-	return if j then tonumber(string.sub(j.pri, 2)) or 2 else 1.5
-end
-
 function views.latest(t: Topic): string
-	local latest = t.updated_at or ""
+	local latest = ""
 	for _, bucket in t.buckets do
 		if bucket.latest_time > latest then latest = bucket.latest_time end
 	end
-	return latest
+	return if latest ~= "" then latest else t.updated_at
 end
 
 function views.before(a: Topic, b: Topic): boolean
-	local ga, gb = group(a), group(b)
-	if ga ~= gb then return ga < gb end
-	local ra, rb = rank(a), rank(b)
-	if ra ~= rb then return ra < rb end
-	local ua, ub = status.unread(a), status.unread(b)
-	if ua ~= ub then return ua end
 	local ta, tb = views.latest(a), views.latest(b)
 	if ta ~= tb then return ta > tb end
 	return a.id < b.id

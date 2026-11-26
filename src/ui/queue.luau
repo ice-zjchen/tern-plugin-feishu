@@ -125,7 +125,7 @@ function queue.render(model: any, facts: any, list_cells: number): any
 	for _, topic in facts.queue do
 		local judgment = topic.analysis and topic.analysis.judgment
 		local state = label(topic)
-		local timestamp, full_time = time.format(tostring(topic.updated_at or topic.created_at or ""))
+		local timestamp, full_time = time.format(views.latest(topic))
 		local cells = math.max(8, list_cells)
 		local pri = if judgment and not judgment.manual then "[" .. judgment.pri .. "] " else ""
 		local spans: { any } = {

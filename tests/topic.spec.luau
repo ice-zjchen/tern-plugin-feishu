@@ -533,6 +533,20 @@ t.test("real chunker pending reloads canonically and cluster.apply creates isola
 	assert(loaded.seen_message_ids.c2m1)
 end)
 
+t.test("queue uses newest evidence across chats before priority, unread or local updates", function()
+	local s = model()
+	local old = add_topic(s, "old", { time = "2026-11-01 08:00" })
+	judged(old, "deep")
+	old.is_read, old.updated_at = false, "2026-11-05 12:00"
+	local latest = add_topic(s, "latest", { time = "2026-11-01 07:00" })
+	topic.add_message(latest, message("later", { chat_id = "c2", time = "2026-11-02 09:00" }))
+	judged(latest, "reply")
+	latest.is_read = true
+	local queue = views.visible(s.topics, { view = "pending" })
+	t.eq(queue[1].id, latest.id)
+	t.eq(queue[2].id, old.id)
+end)
+
 t.test("views filter involvement and keep muted topics reachable in 可忽略", function()
 	local s = model()
 	local direct = add_topic(s, "d", { mention = true })
