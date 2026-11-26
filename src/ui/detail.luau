@@ -1,10 +1,12 @@
 --!strict
--- Read-only topic detail: the title and its coverage, the latest recorded
--- progress with all of its sources, the ordered progress history, historic
--- links, and (on the narrow layout) a quote of the newest evidence. There are
+-- Read-only topic detail, built for reading rather than a stack of cards: one
+-- lede (title + follow/更多, a compact metadata line), the latest progress with
+-- its exact sources, earlier milestones as a newest-first timeline, historic
+-- links, and (narrow) an on-demand entry to the full evidence overlay. There are
 -- no reply, task, mute, split, merge or triage affordances here.
 local p = require("./primitives")
 local thread = require("./thread")
+local evidence = require("./evidence")
 local views = require("../core/views")
 local markup = require("../shared/markup")
 local shared = require("../shared/text")
@@ -13,16 +15,9 @@ local ui, t, line, folded = p.ui, p.t, p.line, p.folded
 
 local detail = {}
 
-local function buckets(topic: any): { any }
-	local list = {}
-	for _, bucket in topic.buckets or {} do table.insert(list, bucket) end
-	table.sort(list, function(a, b) return tostring(a.latest_time or "") > tostring(b.latest_time or "") end)
-	return list
-end
-
 local function message_count(topic: any): number
 	local count = 0
-	for _, bucket in topic.buckets or {} do
+	for _, bucket in evidence.buckets(topic) do
 		count += math.max(#bucket.message_ids, #bucket.messages)
 	end
 	return count
@@ -40,83 +35,81 @@ local function topic_title(topic: any): string
 	if type(topic.title) == "string" and string.find(topic.title, "%S") then
 		return markup.clean(topic.title)
 	end
-	for _, bucket in buckets(topic) do
-		local messages = bucket.messages or {}
-		if messages[#messages] then return markup.clean(tostring(messages[#messages].content or "")) end
-	end
+	local latest = evidence.latest(evidence.entries(topic))
+	if latest then return markup.clean(tostring(latest.message.content or "")) end
 	return "（无标题议题）"
 end
 
--- Every source is shown with its chat name and message id. The link uses
--- core's `open-evidence` action, which resolves the message inside this topic
--- before opening Feishu; only sources that actually have a link get a button.
-local function source_rows(item: any, entry: any, key: string): { any }
-	local rows: { any } = {}
-	for index, source in views.progress_sources(item, entry) do
-		local children: { any } = {
-			line({ t("来源 ", "muted"), t(source.chat_name, "strong"), t(" · " .. source.message_id, "muted") },
-				{ key = "from", role = "fl.progress.meta" }),
-		}
+-- Keep machine identifiers in the tooltip; every link still targets exactly
+-- one cached source. A source without an app link is text, not a dead button.
+local function sources(item: any, entry: any, key: string): any?
+	local refs = views.progress_sources(item, entry)
+	if #refs == 0 then return nil end
+	local children: { any } = { line({t("来源", "muted")}, {role = "fl.progress.meta"}) }
+	for index, source in refs do
+		local caption = if #refs > 1 then tostring(index) .. ". " .. source.chat_name else source.chat_name
+		local locator = source.chat_id .. " · " .. source.message_id
 		if shared.is_chat_link(source.link) then
-			table.insert(children, ui.button("在飞书打开", {
-				key = "open_" .. key .. "_" .. tostring(index), size = "sm", variant = "quiet",
-				title = source.chat_name .. " · " .. source.message_id,
+			table.insert(children, ui.button(caption .. " ↗", {
+				key = tostring(index), size = "sm", variant = "quiet", title = "在飞书打开：" .. locator,
 				actions = { click = "open-evidence=" .. source.chat_id .. ":" .. source.message_id },
 			}))
+		else
+			table.insert(children, line({t(caption, "muted")}, {key = tostring(index), role = "fl.progress.meta", title = locator}))
 		end
-		table.insert(rows, ui.node("row", {
-			key = key .. "_" .. tostring(index), role = "fl.progress.source", gap = "xs", wrap = true,
-		}, children))
 	end
-	return rows
+	return ui.node("row", { key = key, role = "fl.progress.source", gap = "xs", wrap = true }, children)
+end
+
+local function progress_head(at: string?): any
+	local children: { any } = {
+		line({ t("当前进展", "strong") }, { key = "title", role = "fl.progress.title" }),
+	}
+	if at and at ~= "" then
+		local short, full = time.format(at)
+		table.insert(children, line({ t(if short ~= "" then short else at, "muted") }, {
+			key = "at", role = "fl.progress.meta", title = if full ~= "" then full else at,
+		}))
+	end
+	return ui.node("row", { key = "head", role = "fl.progress.head", justify = "between", gap = "sm", wrap = true }, children)
 end
 
 local function progress_block(item: any, facts: any?): any
 	local current = if facts and facts.current_progress then facts.current_progress else views.current_progress(item)
-	local children: { any } = {
-		line({ t("当前进展", "strong") }, { key = "head", role = "fl.progress.title" }),
-	}
+	local children: { any } = {}
 	if current then
-		local short, full = time.format(current.at)
-		local rows: { any } = {
-			line({ markup.clean(current.summary) }, { key = "summary", role = "fl.progress.summary" }),
-			line({ t(if short ~= "" then short else current.at, "muted") },
-				{ key = "at", title = full, role = "fl.progress.meta" }),
-		}
-		for _, node in source_rows(item, current, "current") do
-			table.insert(rows, node)
-		end
-		table.insert(children, ui.node("col", { key = "current", role = "fl.progress.current", gap = "xs" }, rows))
+		table.insert(children, progress_head(current.at))
+		table.insert(children, line({ markup.clean(current.summary) }, { key = "summary", role = "fl.progress.summary" }))
+		local list = sources(item, current, "current_sources")
+		if list then table.insert(children, list) end
 	else
+		table.insert(children, progress_head(nil))
 		table.insert(children, line({ t("暂无进展，等待新的消息变化。", "muted") }, { key = "empty", role = "fl.progress.empty" }))
 	end
 	return ui.node("col", { key = "progress", role = "fl.progress", gap = "sm" }, children)
 end
 
--- Only the entries before the current understanding. The newest accepted change
--- is shown above as 当前进展, so repeating it here would duplicate the same
--- conclusion.
+-- Only the entries before the current understanding, newest first so the
+-- closest previous milestone reads first. A plain timeline, not nested cards.
 local function history(item: any, facts: any?): any?
 	local entries = if facts and facts.progress then facts.progress else views.progress(item)
 	local older = #entries - 1
 	if older < 1 then return nil end
 	local rows: { any } = {}
-	for i = 1, older do
+	for i = older, 1, -1 do
 		local entry = entries[i]
 		local short, full = time.format(entry.at)
-		local sources = views.progress_sources(item, entry)
-		local head: { any } = { t(if short ~= "" then short else entry.at, "muted") }
-		if sources[1] then table.insert(head, t(" · " .. sources[1].chat_name, "muted")) end
+		local meta: { any } = { t(if short ~= "" then short else entry.at, "strong") }
 		local children: { any } = {
-			line(head, { role = "fl.progress.meta", title = full }),
-			line({ markup.clean(entry.summary) }, { role = "fl.progress.summary" }),
+			line(meta, { key = "meta", role = "fl.timeline.meta", title = if full ~= "" then full else entry.at }),
+			line({ markup.clean(entry.summary) }, { key = "summary", role = "fl.progress.summary" }),
 		}
-		for _, node in source_rows(item, entry, "history_" .. tostring(i)) do
-			table.insert(children, node)
-		end
-		table.insert(rows, ui.node("col", { key = "p" .. tostring(i), role = "fl.progress.entry", gap = "xs" }, children))
+		local list = sources(item, entry, "sources_" .. tostring(i))
+		if list then table.insert(children, list) end
+		table.insert(rows, ui.node("col", { key = "p" .. tostring(i), role = "fl.timeline.row", gap = "xs" }, children))
 	end
-	return folded("progress-history", "进展记录 · " .. tostring(older), rows, true)
+	local timeline = ui.node("col", { key = "timeline", role = "fl.timeline", gap = "md" }, rows)
+	return folded("progress-history", "进展记录 · " .. tostring(older), { timeline }, true)
 end
 
 -- Reader bookmarks live next to the topic they describe: a quiet star toggles
@@ -163,13 +156,14 @@ local function more_menu(item: any): any
 	})
 end
 
-local function summary(item: any, model: any?, interactive: boolean): any
-	local parts = {}
-	table.insert(parts, if item.involvement == "ambient" then "仅群发现" else "涉及我")
-	table.insert(parts, tostring(#buckets(item)) .. " 个会话")
-	table.insert(parts, tostring(message_count(item)) .. " 条消息")
-	local who = participants(item, 3)
-	if who ~= "" then table.insert(parts, who) end
+-- One compact metadata line: what it is, how much, its state, when it last
+-- moved and who spoke. No repeated labels, names or ids.
+local function meta_line(item: any): any
+	local parts: { string } = { if item.involvement == "ambient" then "仅群发现" else "涉及我" }
+	local chats = #evidence.buckets(item)
+	if chats > 0 then table.insert(parts, tostring(chats) .. " 个会话") end
+	local count = message_count(item)
+	if count > 0 then table.insert(parts, tostring(count) .. " 条消息") end
 	if item.shelved == "until_progress" then
 		table.insert(parts, "已收起 · 有进展时恢复")
 	elseif item.shelved == "always" then
@@ -177,24 +171,23 @@ local function summary(item: any, model: any?, interactive: boolean): any
 	end
 	local short, full = time.format(views.latest(item))
 	if short ~= "" then table.insert(parts, "最近消息 " .. short) end
-	local children: { any } = {
-		line({ t(topic_title(item), "strong") }, { key = "title", role = "fl.summary.title" }),
-		line({ t(table.concat(parts, " · "), "muted") }, { key = "meta", role = "fl.summary.meta", title = full }),
-	}
-	if interactive and model then table.insert(children, actions(item, model)) end
-	return ui.node("col", { key = "summary", role = "fl.summary", gap = "xs" }, children)
+	local who = participants(item, 3)
+	if who ~= "" then table.insert(parts, who) end
+	return line({ t(table.concat(parts, " · "), "muted") }, {
+		key = "meta", role = "fl.summary.meta", title = if full ~= "" then full else nil,
+	})
 end
 
-local function chips(item: any): any?
-	local nodes: { any } = {}
-	for _, bucket in buckets(item) do
-		table.insert(nodes, line({ t(tostring(bucket.chat_name or bucket.chat_id or "会话"), "strong") }, {
-			key = "chat_" .. tostring(bucket.chat_id), role = "fl.chip",
-			title = if bucket.chat_type == "p2p" then "私聊" else "群聊",
-		}))
-	end
-	if #nodes == 0 then return nil end
-	return ui.node("row", { key = "chips", role = "fl.chips", gap = "xs", wrap = true }, nodes)
+local function lede(item: any, model: any?, interactive: boolean): any
+	local head: { any } = {
+		line({ t(topic_title(item), "strong") }, { key = "title", role = "fl.summary.title" }),
+	}
+	if interactive and model then table.insert(head, actions(item, model)) end
+	local children: { any } = {
+		ui.node("row", { key = "head", role = "fl.lede.head", justify = "between", gap = "sm", wrap = true }, head),
+		meta_line(item),
+	}
+	return ui.node("col", { key = "lede", role = "fl.lede", gap = "xs" }, children)
 end
 
 local function related(item: any): any?
@@ -220,38 +213,36 @@ local function related(item: any): any?
 			}),
 		}))
 	end
-	return folded("history", "关联历史 · " .. tostring(#list), rows, true)
+	return folded("related", "关联历史 · " .. tostring(#list), rows, true)
 end
 
 -- The overlay's read-only conclusion: a related history topic can be inspected
 -- without becoming the editable selection.
 function detail.preview(_model: any, item: any): any
 	return ui.node("col", { key = "preview", role = "fl.preview", gap = "sm" }, {
-		summary(item, nil, false),
+		lede(item, nil, false),
 		progress_block(item, nil),
 	})
 end
 
 function detail.render(model: any, facts: any, wide: boolean): any
 	local item = facts.item
-	if not item then
-		return ui.node("col", { key = "right", role = "fl.detail", gap = "lg" }, {
-			line({ t("选择一个议题，查看当前进展、变化记录和跨群原始证据。", "muted") }, { role = "fl.empty" }),
-		})
+	local children: { any } = {}
+	if item then
+		table.insert(children, lede(item, model, true))
+		if model.more_for == item.id then table.insert(children, more_menu(item)) end
+		table.insert(children, progress_block(item, facts))
+		local log = history(item, facts)
+		if log then table.insert(children, log) end
+		local past = related(item)
+		if past then table.insert(children, past) end
+		if not wide then table.insert(children, thread.evidence_entry(model, item)) end
+	else
+		table.insert(children, line({ t("选择一个议题，查看当前进展、变化记录和跨群原始证据。", "muted") }, { role = "fl.empty" }))
 	end
-	local children: { any } = { summary(item, model, true) }
-	if model.more_for == item.id then table.insert(children, more_menu(item)) end
-	table.insert(children, progress_block(item, facts))
-	local log = history(item, facts)
-	if log then table.insert(children, log) end
-	local chat_row = chips(item)
-	if chat_row then table.insert(children, chat_row) end
-	local past = related(item)
-	if past then table.insert(children, past) end
-	if not wide then
-		table.insert(children, thread.quote(model, item))
-	end
-	return ui.node("col", { key = "right", role = "fl.detail", gap = "lg" }, children)
+	return ui.node("col", { key = "right", role = "fl.detail", gap = "none" }, {
+		ui.node("col", { key = "body", role = "fl.detail.body", gap = "lg" }, children),
+	})
 end
 
 return detail

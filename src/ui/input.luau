@@ -10,6 +10,7 @@ local input = {}
 -- archive, mute, split, merge, triage, command) has neither rendering nor a key.
 local VISIBLE_ACTIONS: { [string]: boolean } = {
 	refresh = true, ["load-more"] = true, settings = true, filter = true, shelf = true,
+	["toggle-sources"] = true,
 	["queue-page"] = true,
 	["thread-view"] = true, ["open-chat"] = true, ["open-evidence"] = true,
 	related = true, ["open-thread"] = true, ["close-thread"] = true, ["close-more"] = true, back = true,
@@ -96,8 +97,11 @@ function input.event(model: any, ev: any): any
 	return nil
 end
 
-function input.key(model: any, key: any): any
-	if model.dialog then return if key.name == "escape" then { type = "action", name = "close-thread" } else nil end
+function input.key(model: any, key: any, inspector: boolean?): any
+	if model.dialog then
+		if key.name == "escape" then return { type = "action", name = "close-thread" } end
+		if (key.text or key.name) ~= "t" then return nil end
+	end
 	if model.mode then return { type = "field-key", key = key } end
 	if key.ctrl or key.meta or key.alt then return nil end
 	local k = key.text or key.name
@@ -111,6 +115,7 @@ function input.key(model: any, key: any): any
 		return nil
 	end
 	if key.name == "escape" then
+		if model.sources_open then return { type = "action", name = "toggle-sources" } end
 		if model.more_for then return { type = "action", name = "close-more" } end
 		if model.reading then return { type = "action", name = "back" } end
 		return nil
@@ -126,6 +131,7 @@ function input.key(model: any, key: any): any
 		local shelf = cycle_shelf(model)
 		if shelf then return { type = "action", name = "shelf", value = shelf } end
 	elseif k == "t" then
+		if not model.dialog and inspector == false then return { type = "action", name = "open-thread" } end
 		return { type = "action", name = "thread-view", value = if model.thread_view == "timeline" then "chat" else "timeline" }
 	end
 	local action: string?, value: string? = nil, nil

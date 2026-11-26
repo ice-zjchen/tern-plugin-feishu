@@ -11,9 +11,9 @@ local function heading(model: any, facts: any): any
 	if model.page == "settings" then
 		return line({ t("设置", "strong") }, { key = "title", role = "fl.header.title" })
 	end
-	local count = #(facts.queue or {})
+	-- No page count here: the pager already states the visible range, and the
+	-- phone reader states its position. Only a running analysis is worth a word.
 	local spans: { any } = { t("议题动态", "strong") }
-	if count > 0 then table.insert(spans, t(" · " .. tostring(count) .. " 个", "muted")) end
 	if (facts.running or 0) > 0 then table.insert(spans, t(" · AI 研判中 " .. tostring(facts.running), "muted")) end
 	return line(spans, { key = "title", role = "fl.header.title" })
 end
@@ -44,20 +44,20 @@ local function notices(model: any, lines: { any })
 	end
 end
 
--- `compact` (a phone) puts the shelf switch and the source filters on two
--- toolbar lines under the heading. Everything else keeps one header line; the
--- desktop sidebar owns those controls instead.
-function layout.header(model: any, facts: any, compact: boolean, shelves: any?, filters: any?): any
-	local lines: { any } = {}
-	if compact then
-		table.insert(lines, ui.node("row", { key = "bar", role = "fl.bar.compact", justify = "between", gap = "sm" },
-			{ heading(model, facts), actions(model, true) }))
-		if shelves or filters then
-			table.insert(lines, ui.node("col", { key = "tools", role = "fl.toolbar", gap = "xs" }, { shelves, filters }))
-		end
-	else
-		table.insert(lines, ui.node("row", { key = "bar", role = "fl.bar", justify = "between", gap = "md", wrap = true },
-			{ heading(model, facts), actions(model, false) }))
+-- `compact` (a phone) keeps the heading and refresh/settings on one thin bar and
+-- puts navigation on a single toolbar row underneath: `nav` is
+-- queue.nav(model, facts, true), whose source options appear only when open.
+function layout.header(model: any, facts: any, compact: boolean, nav: any?): any
+	local lines: { any } = {
+		ui.node("row", {
+			key = "bar", role = if compact then "fl.bar.compact" else "fl.bar",
+			justify = "between", gap = "sm", align = "center", wrap = not compact,
+		}, { heading(model, facts), actions(model, compact) }),
+	}
+	if nav then
+		table.insert(lines, ui.node("row", {
+			key = "tools", role = "fl.toolbar", gap = "sm", align = "center", wrap = true,
+		}, {nav}))
 	end
 	notices(model, lines)
 	return ui.node("col", { key = "head", gap = "none" }, lines)

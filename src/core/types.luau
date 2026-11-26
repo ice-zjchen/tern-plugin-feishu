@@ -278,6 +278,8 @@ export type Model = {
 	view: string,
 	-- 全部 / 涉及我 / 仅群发现 / 跨群, applied on top of the stage view.
 	filter: string,
+	-- Disclosure state for the source picker, never persisted.
+	sources_open: boolean?,
 	-- Reader shelf: 全部议题 / 关注 / 已收起. Persisted; independent of `filter`.
 	shelf: Shelf,
 	-- Which topic has its progress-expansion open. Transient, never saved.

@@ -2,17 +2,15 @@
 -- one timeline. Each message names its chat and can open that exact message in
 -- Feishu. Nothing here marks, splits or mutates evidence.
 local p = require("./primitives")
+local evidence = require("./evidence")
 local markup = require("../shared/markup")
 local shared = require("../shared/text")
 local time = require("../shared/time")
 local ui, t, line = p.ui, p.t, p.line
 
 local thread = {}
-local INLINE_MESSAGES = 6
-
-local function chat_name(bucket: any): string
-	return tostring(bucket.chat_name or bucket.chat_id or "会话")
-end
+-- Inline keeps the newest messages only, whatever the mode; the overlay has all.
+local INLINE_MESSAGES = 8
 
 local function is_trigger(topic: any, id: string): boolean
 	for _, bucket in topic.buckets or {} do
@@ -22,14 +20,6 @@ local function is_trigger(topic: any, id: string): boolean
 		end
 	end
 	return false
-end
-
--- Buckets newest first. v4 migration guarantees every topic has buckets.
-local function buckets(topic: any): { any }
-	local list = {}
-	for _, bucket in topic.buckets or {} do table.insert(list, bucket) end
-	table.sort(list, function(a, b) return tostring(a.latest_time or "") > tostring(b.latest_time or "") end)
-	return list
 end
 
 local function message_total(topic: any): number
@@ -84,143 +74,157 @@ local function message_node(model: any, topic: any, key: string, message: any, c
 	})
 end
 
-local function grouped(model: any, topic: any): { any }
-	local nodes = {}
-	for _, bucket in buckets(topic) do
-		local list = bucket.messages or {}
-		local actions: { any } = {}
-		if shared.is_chat_link(bucket.latest_link) then
-			table.insert(actions, ui.button("在飞书打开", {
-				key = "open-chat_" .. tostring(bucket.chat_id), size = "sm", variant = "quiet",
-				actions = { click = "open-chat=" .. tostring(bucket.chat_id) },
-			}))
-		end
-		local children: { any } = {
-			ui.node("row", { key = "head", role = "fl.group.head", justify = "between", gap = "sm", wrap = true }, {
-				line({ t(chat_name(bucket), "strong"), t(" · " .. tostring(#list) .. " 条", "muted") }),
-				ui.node("row", { key = "actions", gap = "xs", wrap = true }, actions),
-			}),
-		}
-		if #list == 0 then
-			table.insert(children, line({ t("还没有缓存的消息", "muted") }))
-		end
-		for i, message in list do
-			table.insert(children, message_node(model, topic, tostring(bucket.chat_id) .. "_" .. tostring(i), message, nil, tostring(bucket.chat_id or ""), message.link))
-		end
-		table.insert(nodes, p.folded("group_" .. tostring(bucket.chat_id), chat_name(bucket) .. " · " .. tostring(#list) .. " 条", children, true))
-	end
-	return nodes
-end
-
--- Metadata alongside the live message, never a copy of it.
-local function timeline_entries(topic: any): { any }
-	local entries = {}
-	for _, bucket in buckets(topic) do
-		local chat = chat_name(bucket)
-		local list = bucket.messages or {}
-		for i, message in list do
-			table.insert(entries, {
-				message = message, chat = chat, chat_id = tostring(bucket.chat_id or ""),
-				id = tostring(message.id or ""), time = tostring(message.time or ""), link = message.link,
-			})
-		end
-	end
-	table.sort(entries, function(a, b)
-		if a.time ~= b.time then return a.time < b.time end
-		return a.id < b.id
-	end)
-	return entries
-end
-
-local function timeline(model: any, topic: any): { any }
-	local nodes = {}
-	for i, entry in timeline_entries(topic) do
-		table.insert(nodes, message_node(model, topic, "timeline_" .. tostring(i), entry.message, entry.chat, entry.chat_id, entry.link))
-	end
-	return nodes
-end
-
-local function header(model: any, topic: any, total: number, full: boolean?): any
-	local mode = model.thread_view or "chat"
-	return ui.node("row", { key = "head", role = "fl.context.head", justify = "between", gap = "sm", wrap = true }, {
-		line({ t("原始证据", "strong"), t(" · " .. tostring(#buckets(topic)) .. " 个群 · " .. tostring(total) .. " 条", "muted") }),
-		ui.node("row", { key = "actions", gap = "xs", wrap = true }, {
-			ui.button("按群分组", { key = "chat", size = "sm", variant = "quiet", on = mode == "chat", actions = { click = "thread-view=chat" } }),
-			ui.button("统一时间线", { key = "timeline", size = "sm", variant = "quiet", on = mode == "timeline", actions = { click = "thread-view=timeline" } }),
-			if not full and total > INLINE_MESSAGES then ui.button("全部 " .. tostring(total) .. " 条", { key = "all", size = "sm", variant = "quiet", actions = { click = "open-thread" } }) else nil,
-		}),
+local function open_chat(bucket: any): any?
+	if not shared.is_chat_link(bucket.latest_link) then return nil end
+	return ui.button("在飞书打开", {
+		key = "open-chat_" .. tostring(bucket.chat_id), size = "sm", variant = "quiet",
+		actions = { click = "open-chat=" .. tostring(bucket.chat_id) },
 	})
 end
 
--- The right-hand pane: grouped by chat or one timeline. Both keep the latest
--- evidence visible; the full overlay lists everything.
-function thread.render(model: any, topic: any): any
-	local mode = model.thread_view or "chat"
-	local total = message_total(topic)
-	local children: { any } = {
-		header(model, topic, total),
-		line({ t(tostring(#buckets(topic)) .. " 个群 · 触发消息高亮 · 在飞书打开定位原消息", "muted") }, { role = "fl.context.meta" }),
-	}
-	if mode == "timeline" then
-		local entries = timeline_entries(topic)
-		local first, last = math.max(1, #entries - INLINE_MESSAGES + 1), #entries
-		-- Keep the newest trigger visible even when the tail no longer contains it.
-		for i, entry in entries do
-			if is_trigger(topic, entry.id) and i < first then
-				first = math.max(1, i - 1)
-				last = math.min(#entries, first + INLINE_MESSAGES - 1)
+-- Grouped by chat, newest chat first. Only the chats the window actually kept
+-- are rendered; nothing collapses, because the header already owns the cap.
+local function grouped(model: any, topic: any, entries: { evidence.Entry }, full: boolean): { any }
+	local kept: { [string]: { evidence.Entry } } = {}
+	for _, entry in entries do
+		kept[entry.chat_id] = kept[entry.chat_id] or {}
+		table.insert(kept[entry.chat_id], entry)
+	end
+	local nodes: { any } = {}
+	for _, bucket in evidence.buckets(topic) do
+		local chat_id = tostring(bucket.chat_id or "")
+		local list = kept[chat_id]
+		if list and #list > 0 then
+			local caption: { any } = { t(tostring(bucket.chat_name or chat_id), "strong") }
+			if full then table.insert(caption, t(" · " .. tostring(#list) .. " 条", "muted")) end
+			local actions: { any } = {}
+			local link = open_chat(bucket)
+			if link then table.insert(actions, link) end
+			local children: { any } = {
+				ui.node("row", { key = "head", role = "fl.group.head", justify = "between", gap = "sm", wrap = true }, {
+					line(caption),
+					ui.node("row", { key = "actions", gap = "xs", wrap = true }, actions),
+				}),
+			}
+			for _, entry in list do
+				table.insert(children, message_node(model, topic, chat_id .. "_" .. entry.id, entry.message, nil, chat_id, entry.link))
 			end
+			table.insert(nodes, ui.node("col", { key = "group_" .. chat_id, role = "fl.context.group", gap = "xs" }, children))
 		end
-		for i = first, last do
-			local entry = entries[i]
-			table.insert(children, message_node(model, topic, "timeline_" .. tostring(i), entry.message, entry.chat, entry.chat_id, entry.link))
+	end
+	return nodes
+end
+
+local function timeline(model: any, topic: any, entries: { evidence.Entry }): { any }
+	local nodes: { any } = {}
+	for _, entry in entries do
+		table.insert(nodes, message_node(model, topic, "timeline_" .. evidence.key(entry.chat_id, entry.id), entry.message, entry.chat, entry.chat_id, entry.link))
+	end
+	return nodes
+end
+
+-- Quiet header: one title line with the only cap count in the pane, then the
+-- mode switch and (inline) the way to the unwindowed overlay.
+local function header(model: any, total: number, shown: number, full: boolean): any
+	local mode = model.thread_view or "chat"
+	local caption: { any } = { t("原始证据", "strong") }
+	if total > 0 and not full then
+		if shown < total then
+			table.insert(caption, t(" · 最近 " .. tostring(shown) .. "/" .. tostring(total) .. " 条", "muted"))
+		else
+			table.insert(caption, t(" · 共 " .. tostring(total) .. " 条", "muted"))
 		end
+	end
+	local actions: { any } = {
+		ui.button("按群分组", { key = "chat", size = "sm", variant = "quiet", on = mode == "chat", actions = { click = "thread-view=chat" } }),
+		ui.button("统一时间线", { key = "timeline", size = "sm", variant = "quiet", on = mode == "timeline", actions = { click = "thread-view=timeline" } }),
+	}
+	if not full and shown < total then
+		table.insert(actions, ui.button("全部 " .. tostring(total) .. " 条", {
+			key = "all", size = "sm", variant = "quiet", title = "打开全部原始消息",
+			actions = { click = "open-thread" },
+		}))
+	end
+	return ui.node("row", { key = "head", role = "fl.context.head", justify = "between", gap = "sm", wrap = true }, {
+		line(caption),
+		ui.node("row", { key = "actions", gap = "xs", wrap = true }, actions),
+	})
+end
+
+local function body(model: any, topic: any, mode: string, entries: { evidence.Entry }, full: boolean): { any }
+	local children: { any } = {}
+	if #entries == 0 then
+		table.insert(children, line({ t(if message_total(topic) == 0 then "这条议题还没有缓存的证据。" else "还没有缓存的消息。", "muted") }, { role = "fl.empty" }))
+	elseif mode == "timeline" then
+		for _, node in timeline(model, topic, entries) do table.insert(children, node) end
 	else
-		for _, node in grouped(model, topic) do table.insert(children, node) end
+		for _, node in grouped(model, topic, entries, full) do table.insert(children, node) end
 	end
 	if topic.thread_error then
-		table.insert(children, line({ t("未能读取会话上下文：" .. tostring(topic.thread_error), "muted") }))
+		table.insert(children, line({ t("未能读取会话上下文：" .. tostring(topic.thread_error), "muted") }, { role = "fl.context.error" }))
 	end
-	return ui.node("col", { key = "thread", role = "fl.context.thread", gap = "sm" }, children)
+	return children
 end
 
--- The same evidence without the inline window, for the overlay.
+-- The wide right-hand inspector: a fixed header and one independently scrolling
+-- list, hard-capped so a huge chat never takes over the workbench.
+function thread.render(model: any, topic: any): any
+	local all = evidence.entries(topic)
+	local window = evidence.window(all, INLINE_MESSAGES)
+	local mode = model.thread_view or "chat"
+	return ui.node("col", { key = "thread", role = "fl.context", gap = "none" }, {
+		header(model, #all, #window, false),
+		ui.node("col", { key = "list", role = "fl.context.list", gap = "sm" }, body(model, topic, mode, window, false)),
+	})
+end
+
+-- The same evidence without the window, for the overlay. The overlay body owns
+-- scrolling, so this column does not scroll itself.
 function thread.full(model: any, topic: any): any
 	local mode = model.thread_view or "chat"
-	local children: { any } = {
-		header(model, topic, message_total(topic), true),
-		line({ t(tostring(#buckets(topic)) .. " 个群 · 触发消息高亮 · 在飞书打开定位原消息", "muted") }, { role = "fl.context.meta" }),
-	}
-	if mode == "timeline" then
-		for _, node in timeline(model, topic) do table.insert(children, node) end
-	else
-		for _, node in grouped(model, topic) do table.insert(children, node) end
-	end
-	return ui.node("col", { key = "full", role = "fl.context.thread.full", gap = "sm" }, children)
+	local all = evidence.entries(topic)
+	return ui.node("col", { key = "full", role = "fl.context.full", gap = "sm" }, {
+		header(model, #all, #all, true),
+		ui.node("col", { key = "list", role = "fl.context.list", gap = "sm" }, body(model, topic, mode, all, true)),
+	})
 end
 
--- A phone's compact quote of the newest evidence, with a way to the full list.
-function thread.quote(model: any, topic: any): any
-	local list = buckets(topic)
-	local children: { any } = {}
-	local total = message_total(topic)
-	for i = 1, math.min(#list, 2) do
-		local bucket = list[i]
-		local messages = bucket.messages or {}
-		local newest = messages[#messages]
-		if newest then
-			table.insert(children, message_node(model, topic, "quote_" .. tostring(i), newest, chat_name(bucket), tostring(bucket.chat_id or ""), newest.link))
-		end
+-- Narrow/tablet: an entry line, not a second transcript. 「查看原始消息」 always
+-- opens the overlay, even for a single message, so a phone never hides evidence.
+function thread.evidence_entry(_model: any, topic: any): any
+	local entries = evidence.entries(topic)
+	local total = #entries
+	local latest = evidence.latest(entries)
+	local actions: { any } = {
+		ui.button("查看原始消息", {
+			key = "open", size = "sm", variant = "quiet",
+			title = "打开原始消息，可按群分组或按时间线查看",
+			actions = { click = "open-thread" },
+		}),
+	}
+	if latest and shared.is_chat_link(latest.link) then
+		table.insert(actions, ui.button("在飞书打开", {
+			key = "latest", size = "sm", variant = "quiet",
+			title = latest.chat .. " · " .. latest.id,
+			actions = { click = "open-evidence=" .. latest.chat_id .. ":" .. latest.id },
+		}))
 	end
-	if #children == 0 then
-		table.insert(children, line({ t("这条议题还没有缓存的证据。", "muted") }))
+	local caption: { any } = { t("原始证据", "strong") }
+	table.insert(caption, t(if total > 0 then " · 共 " .. tostring(total) .. " 条" else " · 暂无缓存", "muted"))
+	local children: { any } = {
+		ui.node("row", { key = "head", role = "fl.evidence.head", justify = "between", gap = "sm", wrap = true }, {
+			line(caption),
+			ui.node("row", { key = "actions", gap = "xs", wrap = true }, actions),
+		}),
+	}
+	if latest then
+		local short, full = time.format(latest.time)
+		table.insert(children, line({
+			t("最近：", "muted"), t(latest.chat, "strong"),
+			t(" · " .. (if short ~= "" then short else latest.time), "muted"),
+		}, { key = "meta", role = "fl.evidence.meta", title = full .. " · " .. latest.chat_id .. " · " .. latest.id }))
 	end
-	local actions: { any } = {}
-	if total > 1 then
-		table.insert(actions, ui.button("查看全部 " .. tostring(total) .. " 条证据", { key = "all", size = "sm", variant = "quiet", actions = { click = "open-thread" } }))
-	end
-	table.insert(children, ui.node("row", { key = "actions", gap = "xs", wrap = true }, actions))
-	return ui.node("col", { key = "quote", role = "fl.quote", gap = "xs" }, children)
+	return ui.node("col", { key = "evidence", role = "fl.evidence", gap = "xs" }, children)
 end
 
 return thread

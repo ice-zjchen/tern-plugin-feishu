@@ -848,6 +848,11 @@ local function action(model: Model, event: Event, out: { Effect })
 	local name, value = event.name, event.value
 	local m = current(model)
 	if name ~= "more" then model.more_for = nil end
+	if name == "toggle-sources" then
+		if not model.dialog and not model.page then model.sources_open = not model.sources_open end
+		return
+	end
+	model.sources_open = nil
 	if name == "queue-page" then
 		local direction = if value == "1" then 1 elseif value == "-1" then -1 else 0
 		if direction == 0 or model.dialog or model.page then return end
@@ -963,6 +968,7 @@ end
 -- nothing and Tern need not render/save. Every async path validates its generation.
 function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 	local out: { Effect } = {}
+	if event.type == "select" or event.type == "move" then model.sources_open = nil end
 	local m = if type(event.id) == "string" then topic.find(model, event.id) else nil
 	local ty = event.type
 	if ty == "init" or ty == "tick" or ty == "wake" then

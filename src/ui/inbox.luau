@@ -10,12 +10,15 @@ local ui, t, line = p.ui, p.t, p.line
 
 local inbox = {}
 
--- Pane widths in cells. The evidence pane folds away before any of the three
--- columns gets squeezed; below TWO_PANES (a phone, about 720px) the list and
--- the selected topic take turns on the whole pane.
-local THREE_PANES = 170
-local TWO_PANES = 90
-local SHORT_HINTS = 110
+-- Tern reports the pane width in terminal cells, including split panes. Give
+-- the transcript a separate column only when all three reading areas fit.
+local THREE_PANES = 174
+local TWO_PANES = 100
+local SHORT_HINTS = 122
+
+function inbox.has_inspector(cols: number): boolean
+	return cols >= THREE_PANES
+end
 
 local function root(compact: boolean, children: { any }): any
 	return ui.node("col", { role = if compact then "fl.root.compact" else "fl.root", gap = "none" }, children)
@@ -27,22 +30,23 @@ local function bucket_count(topic: any): number
 	return count
 end
 
--- The overlay shows a topic's current progress and its full evidence. It serves
--- both "全部 N 条" and the related-history preview State opens via model.dialog.
+-- A message overlay shows the full transcript, not a second copy of the current reader.
 local function overlay(model: any, item: any, compact: boolean): any
+	local related = model.dialog ~= model.selected
+	local children = {
+		ui.node("row", { key = "bar", role = "fl.overlay.bar", justify = "between", gap = "sm" }, {
+			line({ t(if related then "历史记录" else item.title, "strong") }),
+			ui.button("关闭", { key = "close", variant = "quiet", keys = { "esc" }, actions = { click = "close-thread" } }),
+		}),
+	}
+	if related then table.insert(children, detail.preview(model, item)) end
+	table.insert(children, thread.full(model, item))
 	return ui.node("col", { role = if compact then "fl.layer.compact" else nil }, {
 		ui.node("overlay", {
-			key = "thread", head = "议题预览", size = "lg", modal = true,
-			meta = { t(tostring(bucket_count(item)) .. " 个群 · 当前进展与全部证据", "muted") },
+			key = "thread", head = if related then "关联议题" else "消息原文", size = "lg", modal = true,
+			meta = { t(tostring(bucket_count(item)) .. " 个会话", "muted") },
 			["end"] = "layer.thread.close",
-		}, {
-			ui.node("row", { key = "bar", justify = "between", gap = "sm", wrap = true }, {
-				line({ t("议题预览", "strong") }),
-				ui.button("关闭", { key = "close", variant = "quiet", keys = { "esc" }, actions = { click = "close-thread" } }),
-			}),
-			detail.preview(model, item),
-			thread.full(model, item),
-		}),
+		}, children),
 	})
 end
 
@@ -58,7 +62,7 @@ local function single(model: any, facts: any): any
 	})
 	local body = ui.node("col", { key = "body", role = "fl.layout.single", gap = "none" }, { middle })
 	return {
-		main = root(true, { layout.header(model, facts, true, queue.shelves(model, facts), queue.filters(model, facts)), body }),
+		main = root(true, { layout.header(model, facts, true, queue.nav(model, facts, true)), body }),
 		dock = dock, layer = layer,
 	}
 end
@@ -78,11 +82,10 @@ function inbox.render(model: any, facts: any, cx: any): any
 	if compact then
 		return single(model, facts)
 	end
-	local wide = cx.cols >= THREE_PANES
+	local wide = inbox.has_inspector(cx.cols)
 	local narrow = density == "narrow"
 	local middle = ui.node("col", { key = "middle", role = "fl.sidebar", gap = "none" }, {
-		queue.shelves(model, facts),
-		queue.filters(model, facts),
+		queue.nav(model, facts, false),
 		queue.render(model, facts),
 	})
 	local parts: { any } = { middle, detail.render(model, facts, wide) }

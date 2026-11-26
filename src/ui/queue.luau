@@ -1,8 +1,8 @@
 -- The observer queue: newest topics first, behind the reader's three shelves
--- (全部议题 / 关注 / 已收起) and the secondary source filters. A row's title and
--- progress are sibling buttons that select the topic; the follow star is another
--- adjacent button, so starring never selects the row or marks it read. Only one
--- page is rendered and rows never carry a to-do, triage or reply state.
+-- (全部议题 / 关注 / 已收起) and one subordinate source control. A row's title
+-- and progress are sibling buttons that select the topic; the follow star is
+-- another adjacent button, so starring never selects the row or marks it read.
+-- Only one page is rendered and rows never carry a to-do, triage or reply state.
 local p = require("./primitives")
 local views = require("../core/views")
 local markup = require("../shared/markup")
@@ -13,11 +13,10 @@ local queue = {}
 
 local NO_PROGRESS = "暂无进展"
 local NEW_PROGRESS = "有新进展"
-local SOURCE_ALL = "全部来源"
 
--- The source filter keeps its storage id "all"; only the visible name changes,
--- so 「全部来源」 cannot be mistaken for the 「全部议题」 shelf.
-local FILTER_LABELS = { all = SOURCE_ALL }
+-- Storage keeps the filter id "all"; the source control names it 全部 so the
+-- visible text never collides with the 全部议题 shelf.
+local SOURCE_LABELS = { all = "全部", mine = "涉及我", ambient = "仅群发现", cross = "跨群" }
 
 local SHELF_EMPTY = {
 	all = "还没有可观察的议题。",
@@ -25,15 +24,26 @@ local SHELF_EMPTY = {
 	shelved = "已收起的议题会放在这里。打开议题后，用「··· 更多」收起至下次进展，或一直收起。",
 }
 local FILTER_EMPTY = {
-	all = "当前来源筛选下没有议题。切回「全部来源」查看全部议题。",
-	following = "「关注」里没有符合当前来源筛选的议题。",
-	shelved = "「已收起」里没有符合当前来源筛选的议题。",
+	all = "当前来源筛选下没有议题。切回来源「全部」查看全部议题。",
+	following = "「关注」里没有符合当前来源的议题。",
+	shelved = "「已收起」里没有符合当前来源的议题。",
 }
 
 local function chat_count(topic: any): number
 	local count = 0
 	for _ in topic.buckets or {} do count += 1 end
 	return count
+end
+
+-- The single chat that owns a one-chat topic; multi-chat topics show a count.
+local function chat_name(topic: any): string?
+	local only = nil
+	for _, bucket in topic.buckets or {} do
+		if only then return nil end
+		only = bucket
+	end
+	local name = if only then only.chat_name else nil
+	return if type(name) == "string" and string.find(name, "%S") then markup.clean(name) else nil
 end
 
 local function title(topic: any): string
@@ -44,61 +54,106 @@ local function title(topic: any): string
 	return "（无标题议题）"
 end
 
--- The shelf switch: one compact button per shelf, current one pressed. Counts
--- are the observed topics each shelf holds under the current source filter.
-function queue.shelves(model: any, facts: any): any?
+-- The shelf switch: the primary navigation, one button per shelf with the
+-- current one pressed. Counts are the topics each shelf holds under the
+-- current source.
+local function shelf_tabs(model: any, facts: any, compact: boolean?): any?
 	local nodes = {}
 	local current = model.shelf or "all"
 	for _, def in facts.shelves or {} do
 		local caption = tostring(def.label or def.id)
-		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
+		if not compact and def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
 		table.insert(nodes, ui.button(caption, {
 			key = def.id,
-			role = if current == def.id then "fl.shelf.current" else "fl.shelf",
+			role = if current == def.id then "fl.nav.shelf.current" else "fl.nav.shelf",
 			variant = "quiet", on = current == def.id, size = "sm",
 			actions = { click = "shelf=" .. tostring(def.id) },
 		}))
 	end
 	if #nodes == 0 then return nil end
-	return ui.node("row", { key = "shelves", role = "fl.shelves", gap = "xs", wrap = true }, nodes)
+	return ui.node("row", { key = "shelves", role = "fl.nav.shelves", gap = "xs", wrap = true }, nodes)
 end
 
--- The four involvement filters: 全部来源 / 涉及我 / 仅群发现 / 跨群. They browse
--- what is observed inside the current shelf; they never change a topic's state.
-function queue.filters(model: any, facts: any): any
+local function source_label(def: any): string
+	return SOURCE_LABELS[def.id] or tostring(def.label or def.id)
+end
+
+-- The current source and, when the reader expands it, the four involvement
+-- filters (全部 / 涉及我 / 仅群发现 / 跨群). The toggle always names the active
+-- source, so a keyboard q/s cycle never hides what is in force.
+local function source_toggle(model: any): any
+	local current = model.filter or "all"
+	local caption = "来源：" .. (SOURCE_LABELS[current] or current)
+	local open = model.sources_open == true
+	return ui.button(caption, {
+		key = "source-toggle",
+		role = if open then "fl.nav.source.toggle.on" else "fl.nav.source.toggle",
+		variant = "quiet", on = open, size = "sm",
+		title = if open then "收起来源筛选" else "展开来源筛选",
+		actions = { click = "toggle-sources" },
+	})
+end
+
+local function source_options(model: any, facts: any): any?
+	if model.sources_open ~= true then return nil end
 	local nodes = {}
 	local current = model.filter or "all"
 	for _, def in facts.filters or {} do
-		local caption = FILTER_LABELS[def.id] or def.label
+		local caption = source_label(def)
 		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
 		table.insert(nodes, ui.button(caption, {
 			key = def.id,
-			role = if current == def.id then "fl.filter.current" else "fl.filter",
-			variant = "quiet", on = current == def.id,
+			role = if current == def.id then "fl.nav.source.option.current" else "fl.nav.source.option",
+			variant = "quiet", on = current == def.id, size = "sm",
 			actions = { click = "filter=" .. def.id },
 		}))
 	end
-	return ui.node("row", { key = "filters", role = "fl.filters", gap = "xs", wrap = true }, nodes)
+	if #nodes == 0 then return nil end
+	return ui.node("row", { key = "source-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, nodes)
 end
 
--- One row: title, optional 有新进展, the current progress/time line, and an
--- adjacent star. Title and progress are separate sibling buttons; both select
--- the topic, while the star only toggles 关注. No button is nested inside
--- another, so a star click can never open or mark the topic read.
+
+-- Primary shelf switch plus the single subordinate source control. Compact
+-- keeps them on one toolbar row, with the options under it only on demand;
+-- desktop stacks them left aligned above the list.
+function queue.nav(model: any, facts: any, compact: boolean?): any
+	local shelves = shelf_tabs(model, facts, compact)
+	local toggle = source_toggle(model)
+	local options = source_options(model, facts)
+	if compact then
+		local bar: { any } = {}
+		if shelves then table.insert(bar, shelves) end
+		table.insert(bar, toggle)
+		local children: { any } = {
+			ui.node("row", { key = "bar", role = "fl.nav.row", gap = "sm", align = "center", wrap = true }, bar),
+		}
+		if options then table.insert(children, options) end
+		return ui.node("col", { key = "nav", role = "fl.nav.compact", gap = "xs" }, children)
+	end
+	local children: { any } = { shelves, toggle }
+	if options then table.insert(children, options) end
+	return ui.node("col", { key = "nav", role = "fl.nav", gap = "xs" }, children)
+end
+
+-- One row: title with an optional 有新进展 badge, the current progress summary
+-- on its own line, then a quiet time/source line, with an adjacent star. Title
+-- and summary are separate sibling buttons; both select the topic, while the
+-- star only toggles 关注. No button is nested inside another, so a star click
+-- can never open or mark the topic read.
 local function row(topic: any, selected: boolean): any
 	local current = views.current_progress(topic)
 	local summary = if current then markup.clean(current.summary) else NO_PROGRESS
 	local short, full = time.format(views.latest(topic))
 	local chats = chat_count(topic)
 	local meta: { string } = {}
+	local name = chat_name(topic)
+	if name then table.insert(meta, name) elseif chats > 1 then table.insert(meta, tostring(chats) .. " 群") end
 	if short ~= "" then table.insert(meta, short) end
-	if chats > 1 then table.insert(meta, tostring(chats) .. " 群") end
 	if topic.shelved == "until_progress" then
 		table.insert(meta, "有进展时恢复")
 	elseif topic.shelved == "always" then
 		table.insert(meta, "手动恢复")
 	end
-	table.insert(meta, summary)
 	local title_row: { any } = {
 		ui.button(title(topic), {
 			key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",
@@ -109,19 +164,23 @@ local function row(topic: any, selected: boolean): any
 	if views.has_new_progress(topic) then
 		table.insert(title_row, line({ t(NEW_PROGRESS, "accent") }, { key = "new", role = "fl.queue.new" }))
 	end
+	local label: { any } = {
+		ui.node("row", { key = "titleline", role = "fl.queue.titleline", gap = "xs", align = "center" }, title_row),
+		ui.button(summary, {
+			key = "summary", role = "fl.queue.summary", variant = "quiet", size = "sm",
+			title = if full ~= "" then full else short,
+			actions = { click = "select=" .. topic.id },
+		}),
+	}
+	if #meta > 0 then
+		table.insert(label, line({ t(table.concat(meta, " · "), "muted") }, { key = "meta", role = "fl.queue.meta" }))
+	end
 	return ui.node("row", {
 		key = topic.id,
 		role = if selected then "fl.queue.row.current" else "fl.queue.row",
-		gap = "xs", align = "center",
+		gap = "xs", align = "start",
 	}, {
-		ui.node("col", { key = "label", role = "fl.queue.label", grow = 1, gap = "none" }, {
-			ui.node("row", { key = "titleline", role = "fl.queue.titleline", gap = "xs", align = "center" }, title_row),
-			ui.button(table.concat(meta, " · "), {
-				key = "summary", role = "fl.queue.summary", variant = "quiet", size = "sm",
-				title = if full ~= "" then full else short,
-				actions = { click = "select=" .. topic.id },
-			}),
-		}),
+		ui.node("col", { key = "label", role = "fl.queue.label", grow = 1, gap = "none" }, label),
 		ui.button(if topic.followed then "★" else "☆", {
 			key = "follow", role = if topic.followed then "fl.queue.star.on" else "fl.queue.star",
 			size = "sm", variant = "quiet",

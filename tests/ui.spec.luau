@@ -67,11 +67,34 @@ t.test("s cycles the shelf and wraps", function()
 	t.eq(input.key(model({ shelf = "shelved" }), { text = "s" }).value, "all")
 end)
 
+t.test("the source control opens on demand and filter choices stay decodable", function()
+	local toggle = input.event(model(), { ev = "action", act = "toggle-sources" })
+	t.eq(toggle.name, "toggle-sources")
+	t.eq(toggle.value, nil)
+	-- Opening and closing is a transient model flag the reducer flips; the action
+	-- itself carries no payload and never changes the filter.
+	t.eq(input.event(model({ sources_open = true }), { ev = "action", act = "toggle-sources" }).name, "toggle-sources")
+	for _, id in { "all", "mine", "ambient", "cross" } do
+		local chosen = input.event(model({ sources_open = true }), { ev = "action", act = "filter", value = id })
+		t.eq(chosen.name, "filter")
+		t.eq(chosen.value, id)
+	end
+end)
+
+t.test("q and s keep working while the source control is collapsed", function()
+	local collapsed = model({ sources_open = false })
+	t.eq(input.key(collapsed, { text = "q" }).value, "mine")
+	t.eq(input.key(collapsed, { text = "s" }).value, "following")
+	t.eq(input.key(model({ sources_open = true, filter = "cross" }), { text = "q" }).value, "all")
+end)
+
 t.test("t toggles the evidence view between groups and timeline", function()
 	local chat = input.key(model(), { text = "t" })
 	t.eq(chat.name, "thread-view")
 	t.eq(chat.value, "timeline")
 	t.eq(input.key(model({ thread_view = "timeline" }), { text = "t" }).value, "chat")
+	t.eq(input.key(model(), { text = "t" }, false).name, "open-thread")
+	t.eq(input.key(model({ dialog = "t1" }), { text = "t" }, false).value, "timeline")
 end)
 
 t.test("browsing, refresh and settings shortcuts decode", function()
@@ -144,7 +167,7 @@ t.test("row bookmarks decode the table cell and the action button shapes", funct
 end)
 
 t.test("only observation actions pass through", function()
-	for _, act in { "filter", "thread-view", "refresh", "load-more", "settings", "set", "rule-del", "open-chat", "open-evidence", "related", "open-thread", "back", "close-thread", "close-more" } do
+	for _, act in { "filter", "toggle-sources", "thread-view", "refresh", "load-more", "settings", "set", "rule-del", "open-chat", "open-evidence", "related", "open-thread", "back", "close-thread", "close-more" } do
 		local event = input.event(model(), { ev = "action", act = act, value = "v" })
 		t.eq(event.name, act)
 		t.eq(event.value, "v")

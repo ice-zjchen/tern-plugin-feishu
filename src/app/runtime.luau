@@ -330,7 +330,7 @@ end
 
 function runtime.key(rt, key, cx)
 	rt.panes[cx.pane] = cx
-	local event = input.key(rt.model, key)
+	local event = input.key(rt.model, key, ui.has_inspector(cx.cols))
 	return if event then dispatch(rt, event) else rt.model.dialog ~= nil
 end
 
