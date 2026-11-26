@@ -414,7 +414,9 @@ local function migrate_item(item: any, path: string, version: number): any
 	local revision = count_value(o.revision, path .. ".revision", if legacy then 0 else nil)
 	local chat_id = string_value(o.chat_id, path .. ".chat_id", fallback)
 	local chat = string_value(o.chat, path .. ".chat", fallback)
-	local chat_type = choice(o.chat_type, path .. ".chat_type", { "group", "p2p" }, if legacy then "group" else nil)
+	-- Feishu's topic-mode chats are groups, not private conversations.
+	local chat_type = choice(if o.chat_type == "topic" then "group" else o.chat_type,
+		path .. ".chat_type", { "group", "p2p" }, if legacy then "group" else nil)
 	local name = string_value(o.name, path .. ".name", "未知发送者")
 	local sender_id = string_value(o.sender_id, path .. ".sender_id", fallback)
 	local time = string_value(o.time, path .. ".time", fallback)

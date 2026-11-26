@@ -210,6 +210,16 @@ t.test("v1 migrates one matter into one topic, one bucket and at most one target
 	t.eq((topic :: any).thread_error, nil)
 end)
 
+t.test("legacy Feishu topic-mode chats restore as group evidence through v4 reload", function()
+	local old = legacy_v3("om_topic_group")
+	old.chat_type = "topic"
+	local model = restored(snapshot.encode(restored({ version = 3, items = { old } })))
+	local item = model.topics[1]
+	t.eq(item.id, old.id)
+	t.eq(item.buckets[old.chat_id].chat_type, "group")
+	t.eq(item.signals.has_dm, false)
+end)
+
 t.test("v3 analysis, task and disposition survive without rewriting history", function()
 	local topic = migrated({ version = 3, items = { legacy_v3("message-three") } })
 	t.eq(topic.id, "message-three")
