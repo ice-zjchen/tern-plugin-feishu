@@ -46,29 +46,22 @@ local function group(key: string, number: string, title: string, meta: string?, 
 end
 
 local function rules_block(model: any): any
+	local rules = model.cfg.rules or {}
+	local names = {}
+	for id in rules do table.insert(names, id) end
+	table.sort(names, function(a, b) return tostring(rules[a].name) < tostring(rules[b].name) end)
 	local rows = {}
-	local rules = model.cfg.rules
-	local ids = {}
-	for id in rules do
-		table.insert(ids, id)
-	end
-	table.sort(ids, function(a, b)
-		return tostring(rules[a].name) < tostring(rules[b].name)
-	end)
-	for _, id in ids do
+	for _, id in names do
 		local rule = rules[id]
 		table.insert(rows, ui.node("row", { key = id, justify = "between", gap = "md", role = "fl.field" }, {
-			line({ tostring(rule.name), t(if rule.mode == "hide" then "  不显示" else "  不交给 AI 分析", "muted") }),
-			ui.node("row", { key = "actions", gap = "xs" }, {
-				ui.button(if rule.mode == "hide" then "改为不分析" else "改为不显示", { key = "mode", size = "sm", actions = { click = "rule-mode=" .. id } }),
-				ui.button("移除", { key = "del", size = "sm", actions = { click = "rule-del=" .. id } }),
-			}),
+			line({ tostring(rule.name), t(if rule.mode == "hide" then "  不显示" else "  不参与观测", "muted") }),
+			ui.button("移除", { key = "del", size = "sm", actions = { click = "rule-del=" .. id } }),
 		}))
 	end
 	if #rows == 0 then
-		table.insert(rows, line({ t("在队列里按 i 不显示某个会话，按 n 让它显示但不交给 AI 分析。", "muted") }))
+		table.insert(rows, line({ t("还没有会话规则。", "muted") }))
 	end
-	return group("rules", "6", "会话规则", tostring(#ids) .. " 条", rows)
+	return group("rules", "6", "会话规则", tostring(#names) .. " 条", rows)
 end
 
 function settings.render(model: any): any

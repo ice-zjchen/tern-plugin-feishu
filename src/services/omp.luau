@@ -14,12 +14,10 @@ local omp = {}
 local MAX_STEPS = 30
 
 -- What a turn is for, and which setting picks its model ("" keeps omp's default).
-export type Purpose = "analysis" | "chat" | "relevance" | "vision" | "cluster" | "draft"
+export type Purpose = "analysis" | "relevance" | "vision" | "cluster"
 local MODEL_SETTING: { [string]: string } = {
 	analysis = "model_analysis",
-	chat = "model_chat",
 	relevance = "model_relevance",
-	-- The topicizer gets its own cheap model; drafting uses the default model.
 	cluster = "model_cluster",
 }
 
@@ -160,7 +158,7 @@ end
 -- Runs one turn and returns its stop token (nil when nothing was started).
 -- `notice` gets the workspace fallback warning (or nil); `done` gets the
 -- assistant's final text, the session, the cost and the run record.
-function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
+local function run_turn(turn: Turn, notice: (string?) -> (), done: Done, program: string, native_lock: boolean): string?
 	local resume = if stage.isolated(turn.purpose) then nil else turn.resume
 	local prepared, env = pcall(launch.prepare, turn.purpose)
 	if not prepared then
@@ -171,12 +169,11 @@ function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
 	local system = turn.system_prompt or (if turn.purpose == "relevance" then prompts.render("context", "system")
 		elseif turn.purpose == "vision" then prompts.render("vision", "assess_system")
 		elseif turn.purpose == "cluster" then prompts.render("system", "cluster")
-		elseif turn.purpose == "draft" then prompts.render("draft", "system")
 		else prompts.render("system", "main"))
 	local key: string? = MODEL_SETTING[turn.purpose]
 	local model = if turn.purpose == "vision" then "" elseif key ~= nil then setting(key) else ""
 	local thinking = settings.get("thinking")
-	local command = stage.command(turn, env, launch.program(), system, model, thinking, tern.plugin.data)
+	local command = stage.command(turn, env, program, system, model, thinking, tern.plugin.data, native_lock)
 	local process_env = { PATH = launch.path() }
 	if stage.isolated(turn.purpose) then
 		process_env.FEISHU_WORKBENCH_STAGE = turn.purpose
@@ -208,20 +205,29 @@ function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
 	return token
 end
 
--- Asks a running turn to stop: its tool processes first, then omp. The turn's
--- own callback reports the outcome; a turn that already ended is left alone.
-omp.stop = proc.stop
-
--- Drops a session's files once its message is settled.
-function omp.forget(session: string)
-	pcall(function()
-		local dir = tern.plugin.data .. "/sessions"
-		for _, name in tern.fs.list(dir) do
-			if string.find(name, session, 1, true) then
-				tern.fs.remove(dir .. "/" .. name)
+local locks: { [string]: boolean } = {}
+function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
+	local program = launch.program()
+	if turn.purpose ~= "cluster" and turn.purpose ~= "vision" then
+		return run_turn(turn, notice, done, program, false)
+	end
+	local lock = locks[program]
+	if lock ~= nil then return run_turn(turn, notice, done, program, lock) end
+	-- Probe with no prompt or credentials on argv. Don't retry a model turn or
+	-- remove the legacy guard in response to an arbitrary execution failure.
+	local ok, err = pcall(function()
+		tern.process.run({program, "--help"}, {cwd = tern.plugin.data, env = launch.environment(), timeout_ms = 15000}, function(result)
+			if result.status ~= 0 or result.timed_out then
+				done(nil, nil, 0, "无法检查 omp 的无工具模式，请核对 AI 程序路径。", nil)
+				return
 			end
-		end
+			local native = stage.native_lock(result.stdout or "")
+			locks[program] = native
+			run_turn(turn, notice, done, program, native)
+		end)
 	end)
+	if not ok then done(nil, nil, 0, "无法检查 omp 工具隔离能力：" .. tostring(err), nil) end
+	return nil
 end
 
 return omp

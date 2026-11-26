@@ -1,18 +1,19 @@
 --!strict
--- Which topics each stage view and each cross-cutting filter holds, in which
--- order, and how many. The view tabs, the queue, the counts and the workbench
--- tab name all come from here.
+-- What the workbench observes, in what order, and the one filter set over it.
+-- There are no stage tabs: an ordinary topic stays in the observed feed for its
+-- whole lifecycle (new, archived, muted, migrated). The @机器人 view is a
+-- profile-scoped slice of explicit command topics, not a stage.
 local types = require("./types")
-local status = require("./status")
 
 type Topic = types.Topic
+type ProgressEntry = types.ProgressEntry
 
 local views = {}
 
 export type View = { id: string, label: string, holds: (Topic) -> boolean }
 export type Filter = { id: string, label: string, holds: (Topic) -> boolean }
 
--- Filters apply on top of the stage view. Ids are storage format.
+-- Filters apply on top of the observed feed. Ids are storage format.
 views.FILTERS = {
 	{ id = "all", label = "全部", holds = function(_t: Topic): boolean return true end },
 	{
@@ -41,27 +42,10 @@ for _, filter in views.FILTERS do
 	FILTER_BY_ID[filter.id] = filter
 end
 
--- In tab order; `1`–`6` select the first six.
+-- The observed feed holds every non-hidden topic, whatever its lifecycle. The
+-- bot view is the explicit-command slice of the same feed.
 views.LIST = {
-	{ id = "pending", label = "待处理", holds = status.needs_me },
-	{
-		id = "doing", label = "处理中",
-		holds = function(t: Topic): boolean
-			return t.disposition == "handoff" or (t.disposition == "doing" and not status.task_needs_me(t))
-		end,
-	},
-	{ id = "later", label = "稍后", holds = function(t: Topic): boolean return t.disposition == "snoozed" end },
-	{ id = "done", label = "已处理", holds = status.settled },
-	{
-		id = "fyi", label = "可忽略",
-		holds = function(t: Topic): boolean
-			return t.disposition == "muted" or (t.disposition == nil and status.of(t) == "fyi")
-		end,
-	},
-	{
-		id = "bot", label = "@机器人",
-		holds = function(t: Topic): boolean return t.bot_profile ~= nil and t.bot_profile ~= "" end,
-	},
+	{ id = "observed", label = "观测", holds = function(t: Topic): boolean return not t.hidden end },
 } :: { View }
 
 local BY_ID: { [string]: View } = {}
@@ -69,8 +53,13 @@ for _, view in views.LIST do
 	BY_ID[view.id] = view
 end
 
+-- Historical snapshots named a stage; everything now opens the observed feed.
+local LEGACY_VIEWS = {
+	pending = true, doing = true, later = true, done = true, fyi = true, mention = true, dm = true, settings = true,
+}
+
 function views.known(id: any): boolean
-	return type(id) == "string" and BY_ID[id] ~= nil
+	return type(id) == "string" and (BY_ID[id] ~= nil or LEGACY_VIEWS[id] == true)
 end
 
 function views.filter_known(id: any): boolean
@@ -101,18 +90,18 @@ local function mentions_person(t: Topic, person: string): boolean
 	return false
 end
 
--- The bot source is a profile-scoped record of commands, including hidden and
--- settled topics; every view and filter still applies.
+-- The bot source is a profile-scoped record of commands; every filter applies.
+-- A protected command topic never leaks into the ordinary observed feed: its
+-- saved profile and instruction are provenance for the bot view only.
 function views.shows(sel: Selection, t: Topic): boolean
 	if sel.view == "bot" then
-		return sel.bot_profile ~= nil and sel.bot_profile ~= "" and t.bot_profile == sel.bot_profile
-			and filter_holds(sel, t)
+		return sel.bot_profile ~= nil and sel.bot_profile ~= ""
+			and t.bot_profile == sel.bot_profile and filter_holds(sel, t)
 	end
 	if t.hidden then return false end
+	if t.bot_profile ~= nil and t.bot_profile ~= "" then return false end
 	if sel.person and not mentions_person(t, sel.person) then return false end
-	if not filter_holds(sel, t) then return false end
-	local view = BY_ID[sel.view] or BY_ID.pending
-	return view.holds(t)
+	return filter_holds(sel, t)
 end
 
 function views.latest(t: Topic): string
@@ -140,29 +129,70 @@ function views.visible(topics: { Topic }, sel: Selection): { Topic }
 	return shown
 end
 
--- How many topics each view holds, ignoring the filter and person selection.
-function views.counts(topics: { Topic }, bot_profile: string?): { [string]: number }
-	local counts: { [string]: number } = {}
-	for _, view in views.LIST do
-		counts[view.id] = 0
-	end
-	for _, t in topics do
-		if bot_profile and bot_profile ~= "" and t.bot_profile == bot_profile then counts.bot += 1 end
-		if not t.hidden then
-			for _, view in views.LIST do
-				if view.id ~= "bot" and view.holds(t) then
-					counts[view.id] += 1
+-- The observed list feeds the window, independent of any stored view name.
+function views.observed(topics: { Topic }, filter: string?, person: string?): { Topic }
+	return views.visible(topics, { view = "observed", filter = filter or "all", person = person })
+end
+
+-- Recent accepted progress, oldest first, so the last entry is the current
+-- understanding. Never synthesized: a topic without history has none.
+function views.progress(t: Topic, limit: number?): { ProgressEntry }
+	local all = t.progress
+	if not all or #all == 0 then return {} end
+	local from = if limit and limit > 0 and #all > limit then #all - limit + 1 else 1
+	local out = {}
+	for i = from, #all do table.insert(out, all[i]) end
+	return out
+end
+
+function views.current_progress(t: Topic): ProgressEntry?
+	local all = t.progress
+	return if all and #all > 0 then all[#all] else nil
+end
+
+export type ProgressSource = { chat_id: string, chat_name: string, message_id: string, link: string? }
+
+-- Where one progress entry came from: chat names and the exact message links the
+-- topic already holds. A missing message yields no invented link.
+function views.progress_sources(t: Topic, entry: ProgressEntry): { ProgressSource }
+	local out = {}
+	for _, ref in entry.evidence or {} do
+		local bucket = t.buckets[ref.chat_id]
+		local link = nil
+		if bucket then
+			for _, message in bucket.messages do
+				if message.id == ref.message_id then
+					link = message.link
+					break
 				end
 			end
+		end
+		table.insert(out, {
+			chat_id = ref.chat_id,
+			chat_name = if bucket and bucket.chat_name ~= "" then bucket.chat_name else ref.chat_id,
+			message_id = ref.message_id,
+			link = link,
+		})
+	end
+	return out
+end
+
+-- How many topics each view holds, ignoring the filter and person selection.
+function views.counts(topics: { Topic }, bot_profile: string?): { [string]: number }
+	local counts: { [string]: number } = { observed = 0, bot = 0 }
+	for _, t in topics do
+		local protected = t.bot_profile ~= nil and t.bot_profile ~= ""
+		if protected then
+			if bot_profile and bot_profile ~= "" and t.bot_profile == bot_profile then counts.bot += 1 end
+		elseif not t.hidden then
+			counts.observed += 1
 		end
 	end
 	return counts
 end
 
--- The workbench tab's name: the fixed prefix `飞书｜`, then the views you act
--- from with their counts, empty ones left out to fit Tern's 220px tab name.
-local TAB_VIEWS = { "pending", "doing", "later" }
-
+-- The workbench tab's name: the fixed prefix `飞书｜`, then the observed count
+-- and the bot slice when it has any, to fit Tern's 220px tab name.
 function views.tab_name(topics: { Topic }, loading: boolean, problem: string?): string
 	if #topics == 0 and problem then
 		return "飞书｜加载失败"
@@ -170,13 +200,7 @@ function views.tab_name(topics: { Topic }, loading: boolean, problem: string?): 
 		return "飞书｜加载中…"
 	end
 	local counts = views.counts(topics)
-	local segments = {}
-	for _, id in TAB_VIEWS do
-		if counts[id] > 0 then
-			table.insert(segments, BY_ID[id].label .. tostring(counts[id]))
-		end
-	end
-	return "飞书｜" .. (if #segments > 0 then table.concat(segments, "·") else "已清空")
+	return "飞书｜" .. (if counts.observed > 0 then "观测" .. tostring(counts.observed) else "已清空")
 end
 
 return views

@@ -6,6 +6,7 @@
 local types = require("./types")
 local schema = require("../shared/schema")
 local task_rules = require("./task")
+local topic_lib = require("./topic")
 
 type Model = types.Model
 type Topic = types.Topic
@@ -13,6 +14,7 @@ type ChatBucket = types.ChatBucket
 type ReplyTarget = types.ReplyTarget
 type Config = types.Config
 type ThreadMessage = types.ThreadMessage
+type ProgressEntry = types.ProgressEntry
 
 local snapshot = {}
 local ANALYSIS_INTERRUPTED = "分析在重载时中断，未自动重试。按 r 手动重试。"
@@ -170,7 +172,7 @@ end
 
 function snapshot.empty(cfg: Config): Model
 	return {
-		cfg = cfg, topics = {}, view = "pending", filter = "all", thread_view = "chat",
+		cfg = cfg, topics = {}, view = "observed", filter = "all", thread_view = "chat",
 		command = "", command_cursor = 0, draft_cursor = 0,
 		settings_cursor = schema.FIELDS[1].id, field_cursor = 0,
 		log = {}, loading = false, loading_more = false,
@@ -569,20 +571,66 @@ local function migrate_item(item: any, path: string, version: number): any
 	return t
 end
 
+local function read_progress(value: any, path: string, present: { [string]: { [string]: boolean } }): { ProgressEntry }?
+	if value == nil then
+		return nil
+	end
+	local out: { ProgressEntry } = {}
+	for i, raw in array(value, path) do
+		local p = path .. "[" .. tostring(i) .. "]"
+		local entry = object(raw, p)
+		local summary = string_value(entry.summary, p .. ".summary")
+		if summary == "" then
+			invalid(p .. ".summary", "nonempty summary")
+		end
+		local at = string_value(entry.at, p .. ".at")
+		if at == "" then
+			invalid(p .. ".at", "nonempty source time")
+		end
+		local evidence: { types.ProgressEvidence } = {}
+		local supported = true
+		for j, pair_raw in array(entry.evidence, p .. ".evidence") do
+			local pp = p .. ".evidence[" .. tostring(j) .. "]"
+			local pair = object(pair_raw, pp)
+			local chat_id = identity(pair.chat_id, pp .. ".chat_id")
+			local message_id = identity(pair.message_id, pp .. ".message_id")
+			-- A partially surviving claim may no longer support its summary, so
+			-- the entry is dropped whole rather than narrowed.
+			if present[chat_id] == nil or not present[chat_id][message_id] then
+				supported = false
+			else
+				table.insert(evidence, { chat_id = chat_id, message_id = message_id })
+			end
+		end
+		if supported and #evidence > 0 then
+			table.insert(out, { summary = summary, at = at, evidence = evidence })
+		end
+	end
+	return if #out > 0 then out else nil
+end
+
 local function read_topic(value: any, path: string): Topic
 	local t = object(value, path)
 	local buckets: { [string]: ChatBucket } = {}
+	local present: { [string]: { [string]: boolean } } = {}
 	local bucket_count = 0
 	for key, raw in object(t.buckets, path .. ".buckets") do
 		local chat_id = identity(key, path .. ".buckets key")
-		buckets[chat_id] = read_bucket(raw, path .. ".buckets." .. chat_id, chat_id)
+		local bucket = read_bucket(raw, path .. ".buckets." .. chat_id, chat_id)
+		buckets[chat_id] = bucket
+		local ids: { [string]: boolean } = {}
+		for _, id in bucket.message_ids do ids[id] = true end
+		for _, message in bucket.messages do
+			ids[message.id] = if message.deleted == true then nil else true
+		end
+		present[chat_id] = ids
 		bucket_count += 1
 	end
 	if bucket_count == 0 then
 		invalid(path .. ".buckets", "at least one chat bucket")
 	end
 	local edits = object(t.edits, path .. ".edits")
-	return {
+	local topic: Topic = {
 		id = identity(t.id, path .. ".id"),
 		revision = count_value(t.revision, path .. ".revision"),
 		context_epoch = count_value(t.context_epoch, path .. ".context_epoch", 0),
@@ -593,6 +641,7 @@ local function read_topic(value: any, path: string): Topic
 		signals = read_signals(t.signals, path .. ".signals"),
 		involvement = choice(t.involvement, path .. ".involvement", { "direct", "ambient" }, "ambient"),
 		related_topics = read_related(t.related_topics, path .. ".related_topics"),
+		progress = read_progress(t.progress, path .. ".progress", present),
 		resolution_hint = optional_string(t.resolution_hint, path .. ".resolution_hint"),
 		reply_targets = read_targets(t.reply_targets, path .. ".reply_targets"),
 		analysis = read_analysis(t.analysis, path .. ".analysis", false, false),
@@ -612,6 +661,10 @@ local function read_topic(value: any, path: string): Topic
 		auto_task = optional_boolean(t.auto_task, path .. ".auto_task"),
 		hidden = false, no_agent = false,
 	}
+	-- De-duplicates replays, restores chronology and enforces that every entry is
+	-- still fully supported by this topic's own evidence.
+	topic_lib.normalize_progress(topic)
+	return topic
 end
 
 local function read_cluster_message(value: any, path: string): types.ClusterMessage
@@ -785,33 +838,41 @@ function snapshot.decode(value: any, cfg: Config): Model?
 	end
 	model.loaded = true
 	model.me = optional_string(stored.me, "me")
-	model.view = string_value(stored.view, "view", "pending")
+	-- Historical snapshots named a stage or a bot slice; observation has one
+	-- durable view now. Bot provenance stays on topics for command processing.
+	local stored_view = string_value(stored.view, "view", "observed")
+	model.view = "observed"
 	local filter = if legacy then
 		(if stored.source == "mention" or stored.source == "dm" then "mine" else "all")
 	else
 		choice(stored.filter, "filter", { "all", "mine", "ambient", "cross" }, "all")
 	model.filter = filter
 	model.thread_view = choice(stored.thread_view, "thread_view", { "chat", "timeline" }, "chat")
-	model.target = optional_string(stored.target, "target")
-	if legacy and (model.view == "mention" or model.view == "dm") then
-		model.filter, model.view = "mine", "pending"
-	elseif legacy and model.view == "settings" then
-		model.page, model.view = "settings", "pending"
-	end
+	-- Reply drafts, command input and target selection are transient editing
+	-- state. Loading never resumes them: the observation pane opens read-only.
+	model.target = nil
 	model.person = optional_string(stored.person, "person")
 	model.selected = optional_string(stored.selected, "selected")
-	if stored.page ~= nil then
+	if stored_view == "settings" then
+		model.page = "settings"
+	elseif stored.page ~= nil then
 		local page = choice(stored.page, "page", { "settings", "history" })
-		if page == "history" then model.view, model.page = "bot", nil else model.page = page end
+		model.page = if page == "settings" then "settings" else nil
 	end
 	if stored.mode ~= nil then
-		model.mode = choice(stored.mode, "mode", { "draft", "command", "setting" })
+		local mode = choice(stored.mode, "mode", { "draft", "command", "setting" })
+		model.mode = if mode == "setting" then "setting" else nil
 	end
-	model.command = string_value(stored.command, "command", "")
-	model.command_cursor = count_value(stored.command_cursor, "command_cursor", 0)
-	model.draft_cursor = count_value(stored.draft_cursor, "draft_cursor", 0)
-	model.settings_cursor = string_value(stored.settings_cursor, "settings_cursor", model.settings_cursor)
-	model.field_cursor = count_value(stored.field_cursor, "field_cursor", 0)
+	model.command, model.command_cursor, model.draft_cursor = "", 0, 0
+	-- A removed settings field must not strand the caret: fall back to the first
+	-- observer setting and leave edit mode.
+	local stored_cursor = optional_string(stored.settings_cursor, "settings_cursor")
+	if stored_cursor == nil or not schema.known(stored_cursor) then
+		model.settings_cursor, model.field_cursor, model.mode = schema.FIELDS[1].id, 0, nil
+	else
+		model.settings_cursor = stored_cursor
+		model.field_cursor = count_value(stored.field_cursor, "field_cursor", 0)
+	end
 	model.dialog = optional_string(stored.dialog, "dialog")
 	model.undo = read_undo(stored.undo, legacy)
 	model.problem = optional_string(stored.problem, "problem")
@@ -866,30 +927,6 @@ function snapshot.decode(value: any, cfg: Config): Model?
 			end
 		end
 	end
-	if model.view == "bot" then
-		model.filter, model.person = "all", nil
-		local selected, dialog = false, false
-		for _, topic in model.topics do
-			if type(profile) == "string" and profile ~= "" and topic.bot_profile == profile then
-				selected = selected or topic.id == model.selected
-				dialog = dialog or topic.id == model.dialog
-			end
-		end
-		if not selected then model.selected, model.reading = nil, nil end
-		if not dialog then model.dialog = nil end
-		if not selected and (model.mode == "draft" or model.mode == "command") then model.mode = nil end
-	end
-	if model.target then
-		local found = false
-		for _, topic in model.topics do
-			if model.selected == nil or topic.id == model.selected then
-				for _, target in topic.reply_targets do
-					found = found or target.target_id == model.target
-				end
-			end
-		end
-		if not found then model.target = nil end
-	end
 	return model
 end
 
@@ -935,11 +972,23 @@ local function encode_topic(topic: Topic): any
 			handoff_at = target.handoff_at, spoken = target.spoken, based_on_revision = target.based_on_revision,
 		})
 	end
+	local progress = nil
+	if topic.progress and #topic.progress > 0 then
+		progress = {}
+		for _, entry in topic.progress do
+			local evidence = {}
+			for _, pair in entry.evidence do
+				table.insert(evidence, { chat_id = pair.chat_id, message_id = pair.message_id })
+			end
+			table.insert(progress, { summary = entry.summary, at = entry.at, evidence = evidence })
+		end
+	end
 	return {
 		id = topic.id, revision = topic.revision, context_epoch = topic.context_epoch, title = topic.title,
 		created_at = topic.created_at, updated_at = topic.updated_at,
 		buckets = buckets, signals = copy_data(topic.signals, "signals"),
 		involvement = topic.involvement, related_topics = copy_data(topic.related_topics, "related_topics"),
+		progress = progress,
 		resolution_hint = topic.resolution_hint, reply_targets = targets,
 		analysis = encode_analysis(topic.analysis),
 		disposition = topic.disposition,

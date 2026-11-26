@@ -138,7 +138,7 @@ t.test("empty models use the supplied config and fresh runtime defaults", functi
 	local cfg = config()
 	local first, second = snapshot.empty(cfg), snapshot.empty(cfg)
 	t.eq(first.cfg, cfg)
-	t.eq(first.view, "pending"); t.eq(first.filter, "all"); t.eq(first.thread_view, "chat"); t.eq(first.target, nil)
+	t.eq(first.view, "observed"); t.eq(first.filter, "all"); t.eq(first.thread_view, "chat"); t.eq(first.target, nil)
 	t.eq(first.command, ""); t.eq(first.settings_cursor, "agent_enabled")
 	t.eq(first.loaded, false); t.eq(first.loading, false); t.eq(first.loading_more, false); t.eq(first.gen, 0)
 	t.eq(first.wake_at, nil); t.eq(first.talking, nil)
@@ -353,7 +353,12 @@ t.test("v4 round-trips topics, reply targets, collection state and transient exc
 	t.eq(loaded.cfg, config_after)
 	t.eq(loaded.filter, "mine")
 	t.eq(loaded.thread_view, "timeline")
-	t.eq(loaded.target, "target-1")
+	-- Reply drafting and command input never resume on load: observation is read-only.
+	t.eq(loaded.target, nil)
+	t.eq(loaded.mode, nil)
+	t.eq(loaded.command, "")
+	t.eq(loaded.command_cursor, 0)
+	t.eq(loaded.draft_cursor, 0)
 	t.eq(loaded.chat_watermarks["chat-three"], "2026-02-03 04:05")
 	t.eq(loaded.chat_rotation, "page-token")
 	t.eq(loaded.topic_seq, 9)
@@ -446,7 +451,7 @@ t.test("schema errors identify invalid durable fields instead of returning an em
 		{ path = "split_constraints.thread_route_overrides", corrupt = function(s) s.split_constraints.thread_route_overrides = { key = 1 } end },
 		{ path = "seen_message_ids", corrupt = function(s) s.seen_message_ids = { message = true } end },
 		{ path = "noise_receipts", corrupt = function(s) s.noise_receipts = { noise = 1 } end },
-		{ path = "command_cursor", corrupt = function(s) s.command_cursor = 0.5 end },
+		{ path = "settings_cursor", corrupt = function(s) s.settings_cursor = 1 end },
 	}
 	for _, case in cases do
 		local stored = base()
@@ -467,6 +472,106 @@ t.test("nonserializable and cyclic dynamic data are explicit errors", function()
 	local bad_seen = restored({ version = 3, items = { legacy_v3("message-three") } })
 	bad_seen.seen_message_ids = { message = { chat_id = "chat", time = function() end } :: any }
 	t.errors(function() snapshot.encode(bad_seen) end, "JSON data")
+end)
+
+t.test("progress round-trips only fully supported evidence and migration invents none", function()
+	local model = restored({ version = 1, items = { legacy_v1("message-example") } })
+	local topic = model.topics[1]
+	t.eq(topic.progress, nil)
+	topic.progress = { {
+		summary = "已确认", at = "2026-01-02 03:10",
+		evidence = { { chat_id = "chat-example", message_id = "message-example" } },
+	} }
+	local stored = snapshot.encode(model)
+	t.eq(stored.topics[1].progress[1].summary, "已确认")
+	local loaded = restored(stored)
+	local loaded_progress = loaded.topics[1].progress
+	assert(loaded_progress)
+	t.eq(loaded_progress[1].summary, "已确认")
+	t.eq(loaded_progress[1].at, "2026-01-02 03:04")
+	t.eq(loaded_progress[1].evidence[1].message_id, "message-example")
+
+	-- A v4 topic without progress loads with none.
+	stored.topics[1].progress = nil
+	t.eq(restored(stored).topics[1].progress, nil)
+end)
+
+t.test("progress with missing, partial or deleted evidence is dropped whole", function()
+	local stored = packed()
+	local path = stored.topics[1].buckets["chat-three"].message_ids[1]
+	stored.topics[1].progress = { {
+		summary = "只剩部分证据", at = "2026-02-03 04:05",
+		evidence = {
+			{ chat_id = "chat-three", message_id = path },
+			{ chat_id = "chat-three", message_id = "missing-example" },
+		},
+	} }
+	t.eq(restored(stored).topics[1].progress, nil)
+
+	stored = packed()
+	stored.topics[1].progress = { {
+		summary = "已删除证据", at = "2026-02-03 04:05",
+		evidence = { { chat_id = "chat-three", message_id = path } },
+	} }
+	stored.topics[1].buckets["chat-three"].messages[1].deleted = true
+	t.eq(restored(stored).topics[1].progress, nil)
+end)
+
+t.test("stored progress is normalized to chronological order without replays", function()
+	local stored = packed()
+	local bucket = stored.topics[1].buckets["chat-three"]
+	local early_id = bucket.message_ids[1]
+	table.insert(bucket.message_ids, "later-example")
+	table.insert(bucket.messages, {
+		id = "later-example", sender = "Example", time = "2026-02-03 06:00", content = "Later",
+		deleted = false, mine = false, chat_id = "chat-three",
+	})
+	local early = { { chat_id = "chat-three", message_id = early_id } }
+	local late = { { chat_id = "chat-three", message_id = "later-example" } }
+	stored.topics[1].progress = {
+		{ summary = "较晚", at = "2026-02-03 06:00", evidence = late },
+		{ summary = "较早", at = "2026-02-03 04:05", evidence = early },
+		{ summary = "较晚", at = "2026-02-03 06:00", evidence = late },
+	}
+	local loaded = restored(stored)
+	local trail = loaded.topics[1].progress
+	assert(trail)
+	t.eq(#trail, 2)
+	t.eq(trail[1].summary, "较早")
+	t.eq(trail[1].at, "2026-02-03 04:05")
+	t.eq(trail[2].summary, "较晚")
+	t.eq(trail[2].at, "2026-02-03 06:00")
+end)
+
+t.test("a removed settings cursor opens the first observer field read-only", function()
+	local stored = packed()
+	stored.settings_cursor = "thread_size"
+	stored.field_cursor = 7
+	stored.mode = "setting"
+	stored.view = "doing"
+	stored.target = "target-1"
+	stored.command = "old command"
+	stored.command_cursor = 4
+	stored.draft_cursor = 3
+	stored.view = "bot"
+	local loaded = restored(stored)
+	t.eq(loaded.settings_cursor, "agent_enabled")
+	t.eq(loaded.field_cursor, 0)
+	t.eq(loaded.mode, nil)
+	t.eq(loaded.view, "observed")
+	t.eq(loaded.target, nil)
+	t.eq(loaded.command, "")
+	t.eq(loaded.command_cursor, 0)
+	t.eq(loaded.draft_cursor, 0)
+
+	-- A still-valid cursor keeps its position.
+	stored.settings_cursor = "chat_scope"
+	stored.field_cursor = 2
+	stored.mode = "setting"
+	loaded = restored(stored)
+	t.eq(loaded.settings_cursor, "chat_scope")
+	t.eq(loaded.field_cursor, 2)
+	t.eq(loaded.mode, "setting")
 end)
 
 t.done()

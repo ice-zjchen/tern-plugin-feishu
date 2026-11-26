@@ -42,20 +42,18 @@ end
 
 local function unit_card(unit: any, compact: boolean): any
 	local messages = {}
-	local count = #unit.messages
-	-- Only the routing prompt is sampled; commit still consumes the complete,
-	-- validated reply chain. Include its opening and most recent evidence.
-	local limit = if compact then 2 else 32
-	for slot = 1, math.min(limit, count) do
-		local index = if slot == 1 or count <= limit then slot else count - limit + slot
-		table.insert(messages, message_card(unit.messages[index], compact))
+	-- The shared sampler is also the citation whitelist, so progress evidence can
+	-- only cite these exact messages. Commit still consumes the complete,
+	-- validated reply chain.
+	for _, message in cluster.prompt_messages(unit, compact) do
+		table.insert(messages, message_card(message, compact))
 	end
 	return {
 		cluster_id = unit.cluster_id,
 		chat = { id = unit.chat_id, name = text.clip(unit.chat_name, 64), type = unit.chat_type },
 		root_id = unit.root_id,
 		entities = if compact then nil else unit.entities,
-		message_count = count,
+		message_count = #unit.messages,
 		mention = unit.mention == true,
 		messages = messages,
 	}
@@ -65,7 +63,12 @@ local function candidates(cards, compact)
 	if not compact then return cards end
 	local short = {}
 	for _, card in cards do
-		table.insert(short, { id = card.id, title = text.clip(card.title or "", 48), status = card.status })
+		local latest = nil
+		local list = card.progress
+		if type(list) == "table" and #list > 0 then
+			latest = text.clip(list[#list].summary or "", 80)
+		end
+		table.insert(short, { id = card.id, title = text.clip(card.title or "", 48), status = card.status, progress = latest })
 	end
 	return short
 end
@@ -98,11 +101,18 @@ function topicizer.run(batch: any, notice: (string?) -> (), done: ({ any }?, num
 		return
 	end
 	local context = payload(batch, false)
-	if #context > MAX_INPUT_BYTES then context = payload(batch, true) end
+	local compact = false
+	if #context > MAX_INPUT_BYTES then
+		compact = true
+		context = payload(batch, true)
+	end
 	if #context > MAX_INPUT_BYTES then
 		done(nil, 0, "聚类标识或人工约束超过输入上限，未消费待处理消息。")
 		return
 	end
+	-- Freeze what the model could see: apply validates progress citations against
+	-- this exact payload variant.
+	batch.presented_mode = if compact then "compact" else "full"
 	local prompt = prompts.render("cluster", "new", {
 		context = context,
 		format = prompts.render("cluster", "format"),

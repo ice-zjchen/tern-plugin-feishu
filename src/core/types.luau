@@ -133,6 +133,13 @@ export type TopicSignals = {
 
 export type RelatedTopic = { id: string, title: string, settled_at: string, reason: string }
 
+-- One accepted change to a topic's understanding, pointing at the exact source
+-- message it was derived from. `at` is the source message time, never local now.
+-- Both evidence ids are checked against the topic's own buckets, so the UI can
+-- always show the real conversation behind the claim.
+export type ProgressEvidence = { chat_id: string, message_id: string }
+export type ProgressEntry = { summary: string, at: string, evidence: { ProgressEvidence } }
+
 export type ReplyStatus = "handoff" | "replied" | "dismissed"
 
 -- One outward reply. A copy/jump only moves it to `handoff`; detecting your own
@@ -167,6 +174,10 @@ export type Topic = {
 	involvement: "direct" | "ambient",
 	-- Settled topics this one continues; settled topics are never reopened.
 	related_topics: { RelatedTopic },
+	-- Ordered accepted changes, oldest first; the last one is the current
+	-- understanding. Absent on topics whose history predates it: migration and
+	-- ordinary observation never invent entries.
+	progress: { ProgressEntry }?,
 	resolution_hint: string?,
 	reply_targets: { ReplyTarget },
 

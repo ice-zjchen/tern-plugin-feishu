@@ -24,7 +24,6 @@ local function shift(kind)
 end
 local lark = {}
 function lark.whoami(done) done("ou_me", nil) end
-function lark.agenda(done) done({}, nil) end
 function lark.iso(at) return "iso:" .. tostring(at) end
 function lark.chats(query, done)
  table.insert(calls, { kind = "chats", query = query })
@@ -75,7 +74,7 @@ local time = module("shared/time")
 local function eq(actual, expected) assert(actual == expected, tostring(actual) .. " ~= " .. tostring(expected)) end
 local function settings(overrides)
  local base = {
-  lookback_days = 2, use_agenda = false, source_mention = true, source_dm = false, source_star = false,
+  lookback_days = 2, use_agenda = true, source_mention = true, source_dm = false, source_star = false,
   hide_atall = false, hide_bots = false, hide_muted = false, ignore_keywords = "",
   chat_scope = "recent_active", chat_limit = 20, chat_whitelist = "",
  }

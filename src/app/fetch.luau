@@ -156,7 +156,6 @@ function fetch.run(request: any, done: (any) -> ())
 		then request.chat_rotation else nil
 	local error_text: string? = request.error
 	local me = request.me
-	local agenda = nil
 	local rules = request.rules or {}
 	local generation = request.cluster_gen or 0
 
@@ -493,7 +492,7 @@ function fetch.run(request: any, done: (any) -> ())
 	local function finish()
 		done({
 			type = "fetched", gen = request.gen, cursors = cursors, rotation = { token = rotation },
-			me = me, agenda = agenda, error = error_text, more = more,
+			me = me, error = error_text, more = more,
 		})
 	end
 
@@ -588,14 +587,7 @@ function fetch.run(request: any, done: (any) -> ())
 			end
 			page()
 		end
-		if not settings.use_agenda then
-			collect()
-			return
-		end
-		lark.agenda(function(found)
-			agenda = found
-			collect()
-		end)
+		collect()
 	end)
 end
 

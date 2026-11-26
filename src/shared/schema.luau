@@ -11,7 +11,7 @@ export type Field = {
 
 -- `column` is where a group sits on the settings page; j/k follow this order.
 schema.GROUPS = {
-	{ id = "agent", column = "left", number = "1", title = "AI 分析" },
+	{ id = "agent", column = "left", number = "1", title = "议题观测" },
 	{ id = "environment", column = "left", number = "2", title = "模型与目录" },
 	{ id = "sources", column = "right", number = "3", title = "消息来源" },
 	{ id = "filters", column = "right", number = "4", title = "过滤" },
@@ -19,19 +19,14 @@ schema.GROUPS = {
 }
 
 schema.FIELDS = ({
-	{ id = "agent_enabled", group = "agent", kind = "switch", default = true, label = "自动分析", hint = "关闭后按 g 才让 AI 分析" },
-	{ id = "concurrency", group = "agent", kind = "choice", default = 2, choices = { 1, 2, 3, 5 }, label = "并发数" },
-	{ id = "backlog", group = "agent", kind = "choice", default = 30, choices = { 0, 10, 30, 50, 100 }, label = "打开时分析积压" },
-	{ id = "thread_size", group = "agent", kind = "choice", default = 10, choices = { 5, 10, 20, 50 }, label = "会话上下文条数" },
-	{ id = "use_agenda", group = "agent", kind = "switch", default = true, label = "提供今日日程", hint = "需要日历权限" },
-	{ id = "agent_images", group = "agent", kind = "switch", default = true, label = "把图片发给 AI", hint = "初判与任务图片评估；每次最多 3 张" },
+	{ id = "agent_enabled", group = "agent", kind = "switch", default = true, label = "自动观测进展", hint = "在采集范围内归集新消息；只记录有原文支持的进展变化" },
+	{ id = "agent_images", group = "environment", kind = "switch", default = true, label = "机器人指令图片分析", hint = "仅用于显式授权的机器人指令；普通进展不上传图片" },
 	{ id = "topic_history_days", group = "agent", kind = "choice", default = 14, choices = { 7, 14, 30 }, label = "历史 Topic 回看天数", hint = "已完结 Topic 参与关联检索、拆合约束与静默吸收的天数" },
 
 	{ id = "thinking", group = "environment", kind = "choice", default = "default", choices = { "default", "off", "low", "medium", "high" }, label = "思考强度" },
-	{ id = "model_analysis", group = "environment", kind = "text", default = "", label = "初判模型", hint = "如 opus 或 @smol；留空用默认模型" },
-	{ id = "model_chat", group = "environment", kind = "text", default = "", label = "对话模型", hint = "/ 对话用；留空用默认模型" },
+	{ id = "model_analysis", group = "environment", kind = "text", default = "", label = "机器人指令研判模型", hint = "仅用于显式指令；留空使用默认模型" },
 	{ id = "model_relevance", group = "environment", kind = "text", default = "", label = "判断调度模型", hint = "发起 judge() 的主模型；裁判由 judge 角色配置决定，留空用默认模型" },
-	{ id = "model_cluster", group = "environment", kind = "text", default = "", label = "聚类模型", hint = "Topicizer 轻量聚类模型，如 @smol；留空用默认模型" },
+	{ id = "model_cluster", group = "environment", kind = "text", default = "", label = "议题观测模型", hint = "归集消息并判断事件有无实质变化；留空使用默认模型" },
 	{ id = "workspace", group = "environment", kind = "text", default = "", label = "Workspace 目录", hint = "AI 分析和任务的启动目录，支持绝对路径或 ~/；留空或不存在时用插件数据目录" },
 	{ id = "skills_dir", group = "environment", kind = "text", default = "", label = "Skills 目录", hint = "额外技能目录，相对 Workspace；留空用默认发现规则" },
 

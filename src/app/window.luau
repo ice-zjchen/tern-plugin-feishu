@@ -8,16 +8,14 @@ local task_rules = require("../core/task")
 
 bridge.migrate()
 
-local function open_workbench(cx, args)
-	if not cx:new_block("tern-plugin-feishu.inbox", args, "tab") then
+local function open_workbench(cx)
+	if not cx:new_block("tern-plugin-feishu.inbox", {}, "tab") then
 		cx:toast("error", "飞书插件未就绪", "请确认当前主机已安装 tern-plugin-feishu 插件。")
 	end
 end
 
-tern.command({ id = "inbox", title = "飞书 Feishu / Lark：打开工作台", keys = { "ctrl+alt+shift+f" },
-	run = function(cx) open_workbench(cx, {}) end })
-tern.command({ id = "bot", title = "飞书 Feishu / Lark：查看机器人指令与任务聚合",
-	run = function(cx) open_workbench(cx, { "bot" }) end })
+tern.command({ id = "inbox", title = "飞书 Feishu / Lark：打开议题观测工作台", keys = { "ctrl+alt+shift+f" },
+	run = open_workbench })
 
 local function path_command(id, title, key, placeholder)
 	tern.command({ id = id, title = title, run = function(cx)

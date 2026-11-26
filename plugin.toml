@@ -1,8 +1,8 @@
 schema = 1
 id = "tern-plugin-feishu"
 name = "飞书工作台"
-version = "0.3.0"
-description = "按议题聚合飞书群聊和私聊，逐目标回复、核对证据并交接任务"
+version = "0.4.0"
+description = "持续观测飞书群聊和私聊中的议题，按原消息证据更新进展"
 host = "host.luau"
 window = "window.luau"
 styles = ["styles/inbox.css"]

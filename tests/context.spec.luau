@@ -253,30 +253,4 @@ t.test("an unlocatable watermark resends the chat rather than dropping messages"
 	t.eq(evidence[1].messages[1].message_id, "a1")
 end)
 
-t.test("a draft scope carries only the target chat and explicitly cited chats", function()
-	local value = { id = "t", buckets = {
-		oc_dm = { chat_id = "oc_dm", chat_name = "私聊", messages = { { id = "d1", content = "私聊标记" } }, trigger_ids = {} },
-		oc_b = { chat_id = "oc_b", chat_name = "B 群", messages = { { id = "b1", content = "B 标记" } }, trigger_ids = {} },
-		oc_a = { chat_id = "oc_a", chat_name = "A 群", messages = { { id = "a1", content = "A 标记" } }, trigger_ids = {} },
-	} }
-	local scope = context.draft_scope(value, { chat_id = "oc_b", cited_chat_ids = { "oc_a", "oc_missing", 3 } })
-	t.eq(#scope.chat_ids, 2)
-	t.eq(scope.chat_ids[1], "oc_b")
-	t.eq(scope.chat_ids[2], "oc_a")
-	t.eq(#scope.cited_chat_ids, 2)
-	t.eq(scope.cited_chat_ids[1], "oc_a")
-	t.eq(scope.cited_chat_ids[2], "oc_missing")
-	t.eq(#scope.evidence, 2)
-	t.eq(scope.evidence[1].chat_id, "oc_a")
-	t.eq(scope.evidence[2].chat_id, "oc_b")
-	local alone = context.draft_scope(value, { chat_id = "oc_b" })
-	t.eq(#alone.chat_ids, 1)
-	t.eq(#alone.evidence, 1)
-	t.eq(alone.evidence[1].chat_id, "oc_b")
-	t.eq(alone.cited_chat_ids[1], nil)
-	local none = context.draft_scope(value, nil)
-	t.eq(#none.chat_ids, 0)
-	t.eq(#none.evidence, 0)
-end)
-
 t.done()

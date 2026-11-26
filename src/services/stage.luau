@@ -3,15 +3,14 @@
 -- Isolated stages retain global model/auth/image configuration, not business context.
 local stage = {}
 
-export type Purpose = "analysis" | "chat" | "relevance" | "vision" | "task" | "cluster" | "draft"
+export type Purpose = "analysis" | "relevance" | "vision" | "task" | "cluster"
 export type Turn = {
 	purpose: Purpose, prompt: string, resume: string?, ephemeral: boolean?, images: { string }?, system_prompt: string?,
 }
 
--- Stages that run without the user's workspace: clustering and per-target
--- drafting must never inherit business instructions, skills or tools.
+-- Observation and context checks never inherit business instructions or tools.
 local ISOLATED: { [string]: boolean } = {
-	relevance = true, vision = true, cluster = true, draft = true,
+	relevance = true, vision = true, cluster = true,
 }
 
 function stage.isolated(purpose: Purpose): boolean
@@ -44,9 +43,16 @@ function stage.environment(purpose: Purpose, data: string): any
 	}
 end
 
+-- omp 19.2.1 advertises a native lock that excludes discovered tools and
+-- rejects explicit extensions. Older --no-tools only disables built-ins.
+function stage.native_lock(help: string): boolean
+	local line = string.match(help, "%-%-no%-tools%s+([^\n]+)") or ""
+	return string.find(line, "load no MCP, LSP, extensions, custom tools or memory", 1, true) ~= nil
+end
+
 -- Only documented omp launch flags are used. Global role aliases are resolved by
 -- omp itself; notably @vision and judge() must not be copied into a new profile.
-function stage.command(turn: Turn, env: any, program: string, system: string, model: string, thinking: string, data: string): any
+function stage.command(turn: Turn, env: any, program: string, system: string, model: string, thinking: string, data: string, native_lock: boolean?): any
 	local isolated = stage.isolated(turn.purpose)
 	local resume = if isolated then nil else turn.resume
 	local argv = {
@@ -59,18 +65,15 @@ function stage.command(turn: Turn, env: any, program: string, system: string, mo
 		for _, flag in { "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-lsp", "--no-pty", "--no-prewalk" } do
 			table.insert(argv, flag)
 		end
-		-- --tools only filters built-ins. The explicit guard also fences MCP and
-		-- custom tool refreshes without replacing the user's auth/model profile.
-		-- `--no-tools` alone is not the boundary; the guard keeps every registry
-		-- refresh (session start and before each request) at the allowed set.
-		table.insert(argv, "--extension")
-		table.insert(argv, env.guard)
+		if turn.purpose == "relevance" or not native_lock then
+			table.insert(argv, "--extension")
+			table.insert(argv, env.guard)
+		end
 		if turn.purpose == "relevance" then
 			table.insert(argv, "--tools")
 			table.insert(argv, "eval,read")
 		else
-			-- vision, cluster and per-target drafting read only their prompt and
-			-- attached text; no tool may touch the workspace or the network.
+			-- Neither vision nor observation can call tools.
 			table.insert(argv, "--no-tools")
 		end
 	end

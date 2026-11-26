@@ -6,12 +6,10 @@ local update = require("../core/update")
 local views = require("../core/views")
 local snapshot = require("../core/snapshot")
 local ai = require("../services/ai")
-local omp = require("../services/omp")
 local lark = require("../services/lark")
 local store = require("../services/store")
 local settings = require("../shared/settings")
 local bridge = require("../shared/bridge")
-local markup = require("../shared/markup")
 local ids = require("../ui/ids")
 local input = require("../ui/input")
 local ui = require("../ui/inbox")
@@ -140,7 +138,7 @@ poll_tasks = function(rt)
 end
 
 -- Effects a person triggers or needs to see; there is nowhere to show them without a pane.
-local NEEDS_PANE = { open = true, copy = true, toast = true, focus = true, ["open-task"] = true }
+local NEEDS_PANE = { open = true, toast = true, focus = true, ["open-task"] = true }
 
 execute = function(rt, effect)
 	local ty = effect.type
@@ -148,21 +146,15 @@ execute = function(rt, effect)
 	if NEEDS_PANE[ty] and not cx then return end
 	if ty == "save" then store.save(rt.model)
 	elseif ty == "save-now" then store.save_now(rt.model)
-	elseif ty == "record" then store.record(effect.ids, effect.outcome)
 	elseif ty == "setting" then settings.set(effect.id, effect.value)
 	elseif ty == "rule" then settings.set_rule(effect.chat_id, effect.rule)
-	elseif ty == "stars" then store.set_stars(effect.list)
 	elseif ty == "open" then cx:open(effect.url)
-	elseif ty == "copy" then cx:copy(effect.text)
 	elseif ty == "toast" then cx:toast("error", effect.title, effect.detail or "")
 	elseif ty == "focus" then
-		local id = if effect.mode == "draft" and effect.target_id then ids.target_draft_id(effect.target_id)
-			elseif effect.mode == "draft" then ids.DRAFT_ID elseif effect.mode == "command" then ids.COMMAND_ID
-			elseif effect.mode == "setting" then ids.field_control_id(effect.setting) else tern.json.null
+		local id = if effect.mode == "setting" then ids.field_control_id(effect.setting) else tern.json.null
 		cx:frame({ { "focus", id } })
 	elseif ty == "fetch" then
 		fetch.run(effect, function(event)
-			if event.type == "fetched" then event.decisions = store.decisions() end
 			dispatch(rt, event)
 		end)
 	elseif ty == "cluster" then
@@ -173,15 +165,6 @@ execute = function(rt, effect)
 	elseif ty == "chat-settings" then
 		lark.chat_settings(effect.ids, function(found, err)
 			dispatch(rt, { type = "chat-settings", gen = effect.gen, ids = effect.ids, fresh = effect.fresh, found = found, error = err })
-		end)
-	elseif ty == "read-status" then
-		if #effect.ids == 0 then dispatch(rt, { type = "read-status", gen = effect.gen, found = {}, added = effect.added }); return end
-		lark.read_status(effect.ids, function(found, err)
-			dispatch(rt, { type = "read-status", gen = effect.gen, found = found, error = err, added = effect.added })
-		end)
-	elseif ty == "thread" then
-		lark.history(effect.chat_id, effect.count, effect.until_time, function(messages, err)
-			dispatch(rt, { type = "thread", id = effect.id, gen = effect.gen, latest = effect.latest, messages = messages, error = err })
 		end)
 	elseif ty == "image" then
 		local function loaded(path, err)
@@ -195,35 +178,22 @@ execute = function(rt, effect)
 		if cached and cached.path then loaded(cached.path, nil) else lark.download_image(effect.message_id, effect.key, loaded) end
 	elseif ty == "analyze" then
 		local topic = effect.topic
-		local finished = false
-		local token = ai.analyze(topic, effect.extras, effect.images, function(w) notice(rt, w) end, function(judgment, session, cost, err, run, request)
-			finished = true
-			local turn = rt.turns[effect.id]
-			if turn and turn.gen == effect.gen then rt.turns[effect.id] = nil end
+		assert(topic.auto_task and topic.bot_profile == settings.get("bot_profile") and topic.bot_profile ~= "",
+			"普通议题观测不能启动业务研判")
+		ai.analyze(topic, effect.extras, effect.images, function(w) notice(rt, w) end, function(judgment, session, cost, err, run, request)
 			dispatch(rt, { type = "analyzed", id = effect.id, gen = effect.gen, judgment = judgment, session = session,
 				cost = cost, error = err, run = run, request = request })
 		end)
-		if token and not finished then rt.turns[effect.id] = { gen = effect.gen, token = token } end
-	elseif ty == "draft" then
-		ai.draft(effect.topic, effect.target_id, effect.extras, function(w) notice(rt, w) end, function(draft, cost, err, run, request)
-			dispatch(rt, { type = "drafted", id = effect.id, target_id = effect.target_id, revision = effect.revision,
-				gen = effect.gen, draft = draft, cost = cost, error = err, run = run, request = request })
-		end)
-	elseif ty == "stop-analysis" then
-		local turn = rt.turns[effect.id]
-		if turn and turn.gen == effect.gen then omp.stop(turn.token) end
-	elseif ty == "converse" then
-		ai.converse(effect.topic, effect.extras, effect.current, effect.said, function(w) notice(rt, w) end, function(reply, change, session, cost, err, run)
-			dispatch(rt, { type = "conversed", id = effect.id, gen = effect.gen, reply = reply, change = change,
-				session = session, cost = cost, error = err, run = run })
-		end)
 	elseif ty == "prepare" or ty == "context" then
+		assert(effect.topic.bot_profile == settings.get("bot_profile") and effect.topic.bot_profile ~= "",
+			"普通议题观测不准备执行任务")
 		ai.prepare_task(effect.topic, effect.task, function(w) notice(rt, w) end, function(prompt, cost, err, needs)
 			dispatch(rt, { type = if ty == "context" then "context-prepared" else "prepared",
 				id = effect.id, gen = effect.gen, revision = effect.revision,
 				prompt = prompt, cost = cost, error = err, needs = needs })
 		end)
 	elseif ty == "write-task" then
+		assert(effect.auto == true, "普通议题观测不发布执行请求")
 		assert(bridge.id_of(bridge.LINK .. effect.id) == effect.id, "此历史议题 ID 无法用于任务链接")
 		assert(effect.default_workspace_setting == settings.get("workspace"), "默认 Workspace 已变化，请重新确认")
 		local env = launch.prepare()
@@ -234,32 +204,14 @@ execute = function(rt, effect)
 		local request = bridge.start(effect.id, effect, function(record)
 			workbench_events.confirmed(record, rt.model.cfg.now, effect.session)
 		end)
-		if effect.auto then bridge.auto_open(effect.id, request.request_id) end
+		bridge.auto_open(effect.id, request.request_id)
 		dispatch(rt, { type = "task-written", id = effect.id, revision = effect.revision,
 			request_id = request.request_id, workspace = cwd, default_workspace = request.default_workspace })
 	elseif ty == "workbench-event" then
 		workbench_events.append(effect.event)
 		dispatch(rt, { type = "event-saved" })
-	elseif ty == "delete-task" then
-		if bridge.request(effect.id) or bridge.state(effect.id) then
-			bridge.remove(effect.id)
-			-- Only the window deletes its result record; host open() routes links.
-			if cx then cx:open(bridge.CLEANUP_LINK .. effect.id) end
-		end
 	elseif ty == "open-task" then cx:open(bridge.LINK .. effect.id)
 	elseif ty == "poll-tasks" then poll_tasks(rt)
-	elseif ty == "spoken" then
-		lark.search({ filters = { "--chat-id", effect.chat_id, "--sender", effect.me }, since = effect.since }, function(data, err)
-			if err or not data then return end
-			local since = os.date("%Y-%m-%d %H:%M", effect.since)
-			for _, message in data.messages do
-				if not message.deleted and tostring(message.create_time or "") >= since then
-					dispatch(rt, { type = "spoken", id = effect.id, revision = effect.revision, target_id = effect.target_id, text = markup.clean(tostring(message.content or "")) })
-					break
-				end
-			end
-		end)
-	elseif ty == "forget" then omp.forget(effect.session)
 	elseif ty == "bot-bind" then
 		tern.kv.set("bot_owner", { profile = settings.get("bot_profile"), open_id = effect.open_id })
 	elseif ty == "bot-fetch" then
@@ -281,8 +233,8 @@ end
 
 local function failed_effect(rt, effect, err)
 	local ty = effect.type
-	local event_type = ({ fetch = "fetched", ["read-status"] = "read-status", thread = "thread", analyze = "analyzed", converse = "conversed",
-		cluster = "clustered", draft = "drafted", prepare = "prepared", context = "context-prepared" })[ty]
+	local event_type = ({ fetch = "fetched", analyze = "analyzed",
+		cluster = "clustered", prepare = "prepared", context = "context-prepared" })[ty]
 	if event_type then
 		dispatch(rt, { type = event_type, id = effect.id, target_id = effect.target_id, gen = effect.gen, revision = effect.revision,
 			latest = effect.latest, batch = effect.batch, error = tostring(err), found = {}, added = effect.added })
@@ -346,7 +298,7 @@ function runtime.start()
 			m.task.task_text, m.task.title = request.task_text, request.title
 		end
 	end
-	local rt = { model = model, panes = {}, timers = {}, events = {}, dispatching = false, turns = {} }
+	local rt = { model = model, panes = {}, timers = {}, events = {}, dispatching = false }
 	active = rt
 	dispatch(rt, { type = "init" })
 	return rt

@@ -20,9 +20,16 @@ local MAX_SUMMARY = 600
 local MAX_HINT = 200
 local MAX_ENTITIES_PER_ROUTE = 24
 local MAX_NOISE_RECEIPTS = 5000
+local MAX_PROGRESS_ENTRIES = 4
+-- Character (not byte) bound: Chinese text is never cut at a byte offset.
+local MAX_PROGRESS_SUMMARY = 120
+local MAX_PROGRESS_EVIDENCE = 6
+local MAX_PROGRESS_CARD = 6
+local MAX_PROGRESS_CARD_SUMMARY = 160
 
 cluster.MAX_ACTIVE = MAX_ACTIVE
 cluster.MAX_SETTLED = MAX_SETTLED
+cluster.MAX_PROGRESS_ENTRIES = MAX_PROGRESS_ENTRIES
 
 local function trim(value: string): string
 	return (string.gsub(value, "^%s*(.-)%s*$", "%1"))
@@ -145,6 +152,25 @@ function cluster.allowed_topic(cfg: any, topic: any): boolean
 	return true
 end
 
+-- The exact messages put in front of the model for one unit. The same sampling
+-- drives prompt building and citation validation, so an oversized cluster can
+-- never let the model cite a message it was not shown.
+local PROMPT_MESSAGES_FULL = 32
+local PROMPT_MESSAGES_COMPACT = 2
+
+local function prompt_messages(unit: any, compact: boolean): { any }
+	local messages = if type(unit) == "table" and type(unit.messages) == "table" then unit.messages else {}
+	local count = #messages
+	local limit = if compact then PROMPT_MESSAGES_COMPACT else PROMPT_MESSAGES_FULL
+	local out = {}
+	for slot = 1, math.min(limit, count) do
+		local index = if slot == 1 or count <= limit then slot else count - limit + slot
+		table.insert(out, messages[index])
+	end
+	return out
+end
+cluster.prompt_messages = prompt_messages
+
 local function star_ids(cfg: any): { [string]: boolean }
 	local stars: { [string]: boolean } = {}
 	if type(cfg) ~= "table" or type(cfg.stars) ~= "table" then
@@ -193,6 +219,31 @@ local function card_of(topic: any, kind: string): any
 		end
 	end
 	table.sort(chat_ids)
+	-- The current understanding and its recent trail let the isolated router
+	-- decide whether new evidence is a material change. Bounded, evidence-backed.
+	local progress = {}
+	local stored = topic.progress
+	if type(stored) == "table" then
+		local first = math.max(1, #stored - MAX_PROGRESS_CARD + 1)
+		for index = first, #stored do
+			local entry = stored[index]
+			if type(entry) == "table" and type(entry.summary) == "string" and type(entry.at) == "string" then
+				local evidence = {}
+				for _, pair in entry.evidence or {} do
+					if type(pair) == "table" and type(pair.chat_id) == "string" and type(pair.message_id) == "string" then
+						table.insert(evidence, { chat_id = pair.chat_id, message_id = pair.message_id })
+					end
+				end
+				if #evidence > 0 then
+					table.insert(progress, {
+						summary = clip(entry.summary, MAX_PROGRESS_CARD_SUMMARY),
+						at = entry.at,
+						evidence = evidence,
+					})
+				end
+			end
+		end
+	end
 	local card: any = {
 		id = topic.id,
 		context_epoch = topic.context_epoch or 0,
@@ -204,6 +255,7 @@ local function card_of(topic: any, kind: string): any
 		chat_ids = chat_ids,
 		participants = participant_list,
 		last_time = latest,
+		progress = progress,
 	}
 	if kind == "settled" then
 		card.settled_at = topic.updated_at or ""
@@ -355,6 +407,7 @@ function cluster.next(model: any, cfg: any): any
 	local local_units: { any } = {}
 	local local_routes: { any } = {}
 	local model_units: { any } = {}
+	local pinned: { [string]: string } = {}
 	local drop: { string } = {}
 	local generation = model.cluster_gen or 0
 	for _, unit in units do
@@ -363,8 +416,16 @@ function cluster.next(model: any, cfg: any): any
 		if cluster.hidden(cfg, unit.chat_id, unit.chat_name) then
 			table.insert(drop, unit.cluster_id)
 		elseif route_topic and locally_eligible(cfg, route_topic) then
-			table.insert(local_units, unit)
-			table.insert(local_routes, { cluster_id = unit.cluster_id, action = "attach", topic_id = target })
+			-- A human split/merge pins the target. Manual-only chats stay local
+			-- and evidence-only for privacy; other pinned units still go to the
+			-- isolated observer (target frozen) so their changes are not lost.
+			if cluster.manual(cfg, unit.chat_id) or not cluster.allowed_topic(cfg, route_topic) then
+				table.insert(local_units, unit)
+				table.insert(local_routes, { cluster_id = unit.cluster_id, action = "attach", topic_id = target })
+			else
+				pinned[unit.cluster_id] = target
+				table.insert(model_units, unit)
+			end
 		elseif cluster.manual(cfg, unit.chat_id) then
 			local first = unit.messages[1]
 			local title = trim(markup.clean(tostring(first and first.content or "")))
@@ -374,7 +435,7 @@ function cluster.next(model: any, cfg: any): any
 			table.insert(local_units, unit)
 			table.insert(local_routes, {
 				cluster_id = unit.cluster_id, action = "create", temp_id = "local_" .. tostring(#local_routes),
-				title = clip(title, 60), summary_seed = clip(first and first.content, 300), entities = unit.entities,
+				title = clip(title, 60), entities = unit.entities,
 			})
 		else
 			table.insert(model_units, unit)
@@ -390,6 +451,22 @@ function cluster.next(model: any, cfg: any): any
 	local batch_units = batches[1]
 	if batch_units and #batch_units > 0 then
 		local recalled = cluster.recall(model, batch_units, cfg)
+		-- A pinned target must be visible to the router (with its current
+		-- progress) and frozen in the snapshot even when recall ranked it out.
+		local forced: { [string]: string } = {}
+		for _, unit in batch_units do
+			local id = pinned[unit.cluster_id]
+			if id then
+				forced[unit.cluster_id] = id
+				if not recalled.snapshot[id] then
+					local topic = find_topic(model, id)
+					if topic then
+						table.insert(recalled.active, card_of(topic, "active"))
+						recalled.snapshot[id] = { context_epoch = topic.context_epoch or 0, disposition = topic.disposition }
+					end
+				end
+			end
+		end
 		plan.batch = {
 			gen = generation,
 			me = model.me,
@@ -398,6 +475,7 @@ function cluster.next(model: any, cfg: any): any
 			settled = recalled.settled,
 			constraints = recalled.constraints,
 			snapshot = recalled.snapshot,
+			forced = forced,
 		}
 	end
 	if #local_routes == 0 and not plan.batch and #drop == 0 then
@@ -498,6 +576,78 @@ local function related_allowed(request: any): ({ [string]: boolean }?, boolean)
 	return nil, false
 end
 
+-- True only when source time `a` is strictly later than `b`.
+local function source_later(a: string, b: string): boolean
+	local ea, eb = epoch(a), epoch(b)
+	if ea and eb then return ea > eb end
+	if ea then return true end
+	if eb then return false end
+	return a > b
+end
+
+-- Parse optional route progress. Omitted or "unchanged" means no material
+-- change. Every cited message must exist in this route's own input cluster:
+-- source ids are frozen with the batch, so invented or other-cluster ids are
+-- rejected instead of being stored as facts. `at` is derived from those
+-- messages, never from the model or the process clock.
+local function parse_progress(value: any, unit: any, presented: { [string]: boolean }?): ({ any }?, string?)
+	if value == nil or value == "unchanged" then return {}, nil end
+	if type(value) ~= "table" then return nil, "进展格式无效" end
+	local list: { any }
+	if value.summary ~= nil or value.evidence ~= nil then
+		list = { value }
+	else
+		list = value
+	end
+	if #list == 0 then return {}, nil end
+	if #list > MAX_PROGRESS_ENTRIES then return nil, "进展条目过多" end
+	local messages: { [string]: any } = {}
+	for _, message in unit.messages or {} do
+		if type(message) == "table" and type(message.id) == "string" then
+			messages[message.id] = message
+		end
+	end
+	local unit_chat = tostring(unit.chat_id or "")
+	local out = {}
+	for _, raw in list do
+		if type(raw) ~= "table" then return nil, "进展条目格式无效" end
+		local summary = if type(raw.summary) == "string" then trim(raw.summary) else ""
+		local summary_chars = utf8.len(summary)
+		if summary == "" or (summary_chars or #summary) > MAX_PROGRESS_SUMMARY then return nil, "进展摘要无效" end
+		local evidence = raw.evidence
+		if type(evidence) ~= "table" or #evidence == 0 then return nil, "进展缺少证据" end
+		if #evidence > MAX_PROGRESS_EVIDENCE then return nil, "进展证据过多" end
+		local pairs_out: { any } = {}
+		local seen: { [string]: boolean } = {}
+		local newest: string? = nil
+		for _, pair in evidence do
+			if type(pair) ~= "table" or type(pair.chat_id) ~= "string" or type(pair.message_id) ~= "string" then
+				return nil, "进展证据格式无效"
+			end
+			if pair.chat_id ~= unit_chat then return nil, "进展证据不在本批输入" end
+			local message = messages[pair.message_id]
+			if not message then return nil, "进展证据不在本批输入" end
+			-- Citations must come from the exact messages shown to the model and
+			-- must not be deleted evidence.
+			if presented ~= nil and not presented[pair.message_id] then return nil, "进展证据未提供给模型" end
+			if message.deleted == true then return nil, "进展证据已删除" end
+			local at = if type(message.time) == "string" then message.time else ""
+			if at == "" then return nil, "进展证据缺少来源时间" end
+			if not seen[pair.message_id] then
+				seen[pair.message_id] = true
+				table.insert(pairs_out, { chat_id = pair.chat_id, message_id = pair.message_id })
+				if newest == nil or source_later(at, newest) then newest = at end
+			end
+		end
+		table.sort(pairs_out, function(a: any, b: any): boolean
+			if a.chat_id ~= b.chat_id then return a.chat_id < b.chat_id end
+			return a.message_id < b.message_id
+		end)
+		table.insert(out, { summary = summary, at = newest, evidence = pairs_out })
+	end
+	return out, nil
+end
+
 local function remove_topic(model: any, id: string)
 	for index, topic in model.topics or {} do
 		if topic.id == id then
@@ -557,8 +707,23 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 		return fail("路由格式无效")
 	end
 	local created_decls: { [string]: boolean } = {}
+	local alias_of: { [string]: string } = {}
 	local planned: { any } = {}
 	local covered: { [string]: boolean } = {}
+	-- Citations must come from the messages actually shown to the model for this
+	-- unit; a compact fallback narrows that set.
+	local presented_compact = request.presented_mode == "compact"
+	local presented_cache: { [string]: { [string]: boolean } } = {}
+	local function presented_ids(unit: any): { [string]: boolean }
+		local cached = presented_cache[unit.cluster_id]
+		if cached ~= nil then return cached end
+		local ids: { [string]: boolean } = {}
+		for _, message in prompt_messages(unit, presented_compact) do
+			if type(message) == "table" and type(message.id) == "string" then ids[message.id] = true end
+		end
+		presented_cache[unit.cluster_id] = ids
+		return ids
+	end
 	local allowed_related, strict_related = related_allowed(request)
 	for _, route in routes do
 		if type(route) ~= "table" or type(route.cluster_id) ~= "string" then
@@ -576,6 +741,9 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 		if action ~= "attach" and action ~= "create" and action ~= "noise" then
 			return fail("未知路由动作")
 		end
+		local forced_id: string? = nil
+		local pinned = if type(request.forced) == "table" then request.forced[route.cluster_id] else nil
+		if type(pinned) == "string" then forced_id = pinned end
 		local item: any = { cluster_id = route.cluster_id, action = action, unit = unit }
 		if route.resolve_hint ~= nil then
 			if type(route.resolve_hint) ~= "string" then
@@ -587,7 +755,50 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 			end
 			item.resolve_hint = if hint == "" then nil else hint
 		end
-		if action == "noise" then
+		local progress, progress_error = parse_progress(route.progress, unit, presented_ids(unit))
+		if not progress then
+			return fail(progress_error or "进展格式无效")
+		end
+		-- A real model call must answer every cluster: a canonical change or an
+		-- explicit "unchanged". Silent omission would consume evidence unseen.
+		if route.progress == nil and request.presented_mode ~= nil then
+			return fail("聚类结果缺少进展判断，请重新聚类")
+		end
+		if action == "noise" and not forced_id and #progress > 0 then
+			return fail("忽略路由不能记录进展")
+		end
+		if mode ~= "model" and #progress > 0 then
+			return fail("本地路由不能记录进展")
+		end
+		item.progress = progress
+		if forced_id then
+			-- A human split/merge pins routing; the observer may still record a
+			-- material change against that frozen target.
+			local pin = find_topic(model, forced_id)
+			if not pin then return fail("强制路由目标不存在") end
+			if not cluster.allowed_topic(cfg, pin) then return fail("强制路由目标已不可用") end
+			local pin_snapshot = request.snapshot and request.snapshot[forced_id]
+			if not pin_snapshot then return fail("强制路由目标不在候选快照") end
+			if (pin.context_epoch or 0) ~= pin_snapshot.context_epoch or pin.disposition ~= pin_snapshot.disposition then
+				return fail("强制路由目标已变化")
+			end
+			item.action = "attach"
+			item.topic_id = forced_id
+			item.forced = true
+			if action == "create" then
+				-- Keep same-batch temp references valid while routing the evidence
+				-- to the pinned topic.
+				local temp = route.temp_id
+				if type(temp) ~= "string" or not string.match(temp, "^[%w_%-]+$") then
+					return fail("临时编号无效")
+				end
+				if created_decls[temp] or find_topic(model, temp) then
+					return fail("临时编号重复")
+				end
+				created_decls[temp] = true
+				alias_of[temp] = forced_id
+			end
+		elseif action == "noise" then
 			if mode ~= "model" then
 				return fail("本地路由不能忽略消息")
 			end
@@ -632,6 +843,10 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 			end
 			if topic_id == nil and temp == nil then
 				return fail("缺少目标")
+			end
+			if temp ~= nil and type(temp) == "string" and alias_of[temp] ~= nil then
+				-- A pinned cluster declared this temp; its evidence went to the pin.
+				topic_id, temp = alias_of[temp], nil
 			end
 			if temp ~= nil then
 				if type(temp) ~= "string" or not created_decls[temp] then
@@ -710,6 +925,21 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 	end
 	local stars = star_ids(cfg)
 	local result: any = { ok = true, created = {}, attached = {}, noise = 0, hints = 0 }
+	-- Progress is committed once per topic after all of its evidence is in place,
+	-- so a create plus same-batch attaches order as one chronological trail.
+	local progress_targets: { [string]: any } = {}
+	local progress_order: { string } = {}
+	local function queue_progress(target: any, entries: any)
+		if not target or type(entries) ~= "table" or #entries == 0 then return end
+		local key = target.id
+		local queued = progress_targets[key]
+		if not queued then
+			queued = { topic = target, entries = {} }
+			progress_targets[key] = queued
+			table.insert(progress_order, key)
+		end
+		for _, entry in entries do table.insert(queued.entries, entry) end
+	end
 	for _, route in planned do
 		local unit = route.unit
 		local target: any = nil
@@ -744,6 +974,7 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 				target.resolution_hint = route.resolve_hint
 				result.hints += 1
 			end
+			queue_progress(target, route.progress)
 			if mode == "local" then
 				model.split_constraints = model.split_constraints or { pairs = {}, thread_route_overrides = {} }
 				model.split_constraints.thread_route_overrides = model.split_constraints.thread_route_overrides or {}
@@ -751,6 +982,12 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 			end
 		end
 		model.pending_clusters[unit.cluster_id] = nil
+	end
+	-- Every cited source message now lives in its topic. Commit each trail in one
+	-- assignment; commit_progress itself never rewrites an accepted entry.
+	for _, key in progress_order do
+		local queued = progress_targets[key]
+		topic_lib.commit_progress(queued.topic, queued.entries)
 	end
 	return result
 end
@@ -797,6 +1034,14 @@ function cluster.parse_routes(payload: any): ({ any }?, string?)
 			if type(route.topic_id) ~= "string" and type(route.temp_id) ~= "string" then
 				return nil, "聚类 " .. id .. " 的目标无效。"
 			end
+		end
+		-- Every routed cluster must answer explicitly: a canonical change or
+		-- "unchanged". Silence would consume evidence without observing it.
+		if route.progress == nil then
+			return nil, "聚类 " .. id .. " 缺少进展判断（progress 或 \"unchanged\"）。"
+		end
+		if route.progress ~= "unchanged" and type(route.progress) ~= "table" then
+			return nil, "聚类 " .. id .. " 的进展格式无效。"
 		end
 	end
 	return routes, nil

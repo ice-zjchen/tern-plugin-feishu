@@ -152,6 +152,208 @@ function topic.agent_thread(t: Topic, chat_id: string?): { any }
 	return out
 end
 
+-- Accepted changes are append-only: one entry per material, evidence-backed
+-- change. `at` is the cited message's own time, never the model/process clock.
+-- The summary bound counts characters, not UTF-8 bytes, so Chinese text is not
+-- cut at an arbitrary byte offset.
+topic.MAX_PROGRESS = 30
+topic.MAX_PROGRESS_SUMMARY = 120
+topic.MAX_PROGRESS_EVIDENCE = 6
+
+type ProgressEntry = types.ProgressEntry
+type ProgressEvidence = types.ProgressEvidence
+
+local function trim(value: string): string
+	return (string.gsub(value, "^%s*(.-)%s*$", "%1"))
+end
+
+-- True only when source time `a` is strictly later than `b`. Unparseable values
+-- compare as text; equal instants are not ordered here (callers keep append order).
+local function source_after(a: string, b: string): boolean
+	local ea, eb = time.parse(a), time.parse(b)
+	if ea and eb then return ea > eb end
+	if ea then return true end
+	if eb then return false end
+	return a > b
+end
+
+-- What this topic can actually cite: chat id -> message id presence, plus the
+-- source time when the message body is still loaded. `message_ids` counts even
+-- when older content was pruned; deleted messages are never citable.
+local function evidence_index(t: Topic): ({ [string]: { [string]: boolean } }, { [string]: { [string]: string } })
+	local present: { [string]: { [string]: boolean } } = {}
+	local times: { [string]: { [string]: string } } = {}
+	for _, bucket in t.buckets do
+		local ids = present[bucket.chat_id] or {}
+		local known = times[bucket.chat_id] or {}
+		present[bucket.chat_id], times[bucket.chat_id] = ids, known
+		for _, id in bucket.message_ids do ids[id] = true end
+		for _, message in bucket.messages do
+			if message.deleted == true then
+				ids[message.id] = nil
+			else
+				ids[message.id] = true
+				if message.time ~= "" then known[message.id] = message.time end
+			end
+		end
+	end
+	return present, times
+end
+
+local function entry_key(entry: ProgressEntry): string
+	local parts = {}
+	for _, pair in entry.evidence do
+		table.insert(parts, pair.chat_id .. "\0" .. pair.message_id)
+	end
+	table.sort(parts)
+	return table.concat(parts, "\1") .. "\0" .. entry.summary
+end
+
+-- Chronological order (stable for equal source times) with the last entry as the
+-- current understanding.
+local function sort_progress(list: { ProgressEntry }): { ProgressEntry }
+	local decorated = {}
+	for index, entry in list do
+		decorated[index] = { entry = entry, seq = index }
+	end
+	table.sort(decorated, function(a: any, b: any): boolean
+		if a.entry.at ~= b.entry.at then
+			return source_after(b.entry.at, a.entry.at)
+		end
+		return a.seq < b.seq
+	end)
+	local out = {}
+	for index, item in decorated do out[index] = item.entry end
+	return out
+end
+
+local function trim_progress(list: { ProgressEntry })
+	while #list > topic.MAX_PROGRESS do table.remove(list, 1) end
+end
+
+-- One entry, requiring every cited message to still live in this topic. A
+-- partially surviving set may no longer support the claim, so the whole entry is
+-- dropped rather than narrowed. Re-derives `at` from the cited messages when
+-- their bodies are loaded and otherwise keeps the stored source time.
+local function normalize_entry(
+	raw: any,
+	present: { [string]: { [string]: boolean } },
+	times: { [string]: { [string]: string } }
+): ProgressEntry?
+	if type(raw) ~= "table" then return nil end
+	local summary = if type(raw.summary) == "string" then trim(raw.summary) else ""
+	local summary_chars = utf8.len(summary)
+	if summary == "" or (summary_chars or #summary) > topic.MAX_PROGRESS_SUMMARY then return nil end
+	if type(raw.evidence) ~= "table" or #raw.evidence == 0 or #raw.evidence > topic.MAX_PROGRESS_EVIDENCE then
+		return nil
+	end
+	local kept: { ProgressEvidence } = {}
+	local seen: { [string]: boolean } = {}
+	local newest: string? = nil
+	for _, pair in raw.evidence do
+		if type(pair) ~= "table" or type(pair.chat_id) ~= "string" or type(pair.message_id) ~= "string" then
+			return nil
+		end
+		local chat_id, message_id = pair.chat_id, pair.message_id
+		if present[chat_id] == nil or not present[chat_id][message_id] then
+			return nil
+		end
+		local key = chat_id .. "\0" .. message_id
+		if not seen[key] then
+			seen[key] = true
+			table.insert(kept, { chat_id = chat_id, message_id = message_id })
+			local at = times[chat_id] and times[chat_id][message_id]
+			if at and at ~= "" and (newest == nil or source_after(at, newest)) then newest = at end
+		end
+	end
+	table.sort(kept, function(a: ProgressEvidence, b: ProgressEvidence): boolean
+		if a.chat_id ~= b.chat_id then return a.chat_id < b.chat_id end
+		return a.message_id < b.message_id
+	end)
+	local at = newest
+	if at == nil then
+		at = if type(raw.at) == "string" and trim(raw.at) ~= "" then trim(raw.at) else nil
+	end
+	if at == nil then return nil end
+	return { summary = summary, at = at, evidence = kept }
+end
+
+local function store_progress(t: Topic, list: { ProgressEntry })
+	local seen: { [string]: boolean } = {}
+	local kept = {}
+	for _, entry in list do
+		local key = entry_key(entry)
+		if not seen[key] then
+			seen[key] = true
+			table.insert(kept, entry)
+		end
+	end
+	kept = sort_progress(kept)
+	trim_progress(kept)
+	t.progress = if #kept > 0 then kept else nil
+end
+
+-- Rebuilds a topic's trail from its own evidence: drops entries whose messages
+-- left this topic, de-duplicates replays, and restores chronological order.
+-- Used after split/merge and when loading storage; it never adds a claim.
+function topic.normalize_progress(t: Topic): number
+	local stored = t.progress
+	if not stored or #stored == 0 then
+		t.progress = nil
+		return 0
+	end
+	local present, times = evidence_index(t)
+	local kept = {}
+	for _, raw in stored do
+		local entry = normalize_entry(raw, present, times)
+		if entry then table.insert(kept, entry) end
+	end
+	store_progress(t, kept)
+	return if t.progress then #t.progress else 0
+end
+
+-- The current understanding: the newest accepted change, if any.
+function topic.current_progress(t: Topic): ProgressEntry?
+	local list = t.progress
+	if list and #list > 0 then return list[#list] end
+	return nil
+end
+
+-- Atomically append validated changes. Existing entries never change: a replay
+-- (same summary and evidence) is ignored, and a change whose source time is
+-- older than the last accepted one cannot rewrite the current understanding.
+-- Returns how many entries were appended.
+function topic.commit_progress(t: Topic, entries: { any }?): number
+	if type(entries) ~= "table" or #entries == 0 then return 0 end
+	local present, times = evidence_index(t)
+	local existing: { ProgressEntry } = t.progress or {}
+	local keys: { [string]: boolean } = {}
+	for _, entry in existing do keys[entry_key(entry)] = true end
+	-- The last accepted source time, or "" when the trail is empty (entry times
+	-- are validated nonempty, so "" is a safe sentinel).
+	local last = ""
+	if #existing > 0 then last = existing[#existing].at end
+	local fresh = {}
+	for _, raw in entries do
+		local entry = normalize_entry(raw, present, times)
+		if entry then
+			local key = entry_key(entry)
+			local advances = last == "" or not source_after(last, entry.at)
+			if not keys[key] and advances then
+				keys[key] = true
+				table.insert(fresh, entry)
+			end
+		end
+	end
+	if #fresh == 0 then return 0 end
+	fresh = sort_progress(fresh)
+	local combined = {}
+	for _, entry in existing do table.insert(combined, entry) end
+	for _, entry in fresh do table.insert(combined, entry) end
+	store_progress(t, combined)
+	return #fresh
+end
+
 function topic.find_target(t: Topic, chat_id: string, reply_to_id: string): ReplyTarget?
 	for _, target in t.reply_targets do
 		if target.chat_id == chat_id and target.reply_to_id == reply_to_id then
@@ -712,6 +914,24 @@ function topic.split(model: Model, id: string, message_ids: { string }, out: { a
 			bucket.watermark = nil
 		end
 	end
+	-- Progress follows its cited evidence. A claim whose evidence straddles the
+	-- split keeps a supported copy on each side instead of citing a message that
+	-- now lives elsewhere.
+	if source.progress and #source.progress > 0 then
+		local inherited = source.progress
+		source.progress, split.progress = nil, nil
+		local source_present, source_times = evidence_index(source)
+		local split_present, split_times = evidence_index(split)
+		local kept, moved = {}, {}
+		for _, entry in inherited do
+			local source_part = normalize_entry(entry, source_present, source_times)
+			if source_part then table.insert(kept, source_part) end
+			local split_part = normalize_entry(entry, split_present, split_times)
+			if split_part then table.insert(moved, split_part) end
+		end
+		store_progress(source, kept)
+		store_progress(split, moved)
+	end
 	derive_signals(source)
 	topic.bump_epoch(source)
 	source.analysis.phase = if source.analysis.judgment and source.analysis.judgment.manual then "done" else "queued"
@@ -832,6 +1052,15 @@ function topic.merge_topics(model: Model, src_id: string, dst_id: string, out: {
 	for _, entry in src.talk do table.insert(dst.talk, entry) end
 	if dst.bot_profile == nil then dst.bot_profile = src.bot_profile end
 	if dst.instruction == nil then dst.instruction = src.instruction end
+	-- The merged evidence supports both trails; normalize drops anything that no
+	-- longer has a cited message and restores chronological order.
+	if src.progress and #src.progress > 0 then
+		local combined = {}
+		for _, entry in dst.progress or {} do table.insert(combined, entry) end
+		for _, entry in src.progress do table.insert(combined, entry) end
+		dst.progress = combined
+		topic.normalize_progress(dst)
+	end
 	-- Any manual merge requires a human to start work again.
 	dst.auto_task = nil
 	dst.analysis.phase = if dst.analysis.judgment and dst.analysis.judgment.manual then "done" else "queued"

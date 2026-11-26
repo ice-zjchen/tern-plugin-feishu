@@ -18,19 +18,11 @@ local cluster = require("./cluster")
 
 type Model = types.Model
 type Topic = types.Topic
-type ReplyTarget = types.ReplyTarget
 export type Effect = { type: string, [string]: any }
 export type Event = { type: string, [string]: any }
 local update = {}
--- Actions that resume queue work after an interaction.
-local PUMP_ACTIONS = {
-	view = true, filter = true, person = true, force = true, retry = true, redraft = true,
-	["rule-del"] = true, ["rule-mode"] = true, mute = true, unmute = true, split = true, merge = true,
-	["select-target"] = true, ["target-move"] = true, ["confirm-target"] = true, ["handoff-target"] = true,
-	["dismiss-target"] = true, cite = true, related = true,
-}
 local CLUSTER_DEBOUNCE = 45
-local STOPPED = "已手动停止分析，按 r 重新分析。"
+local STOPPED = "已手动停止分析。"
 local FILTERS = { all = true, mine = true, ambient = true, cross = true }
 
 local function emit(out: { Effect }, effect: any)
@@ -46,17 +38,16 @@ local function next_gen(model: Model): number
 	return model.gen
 end
 
--- In-flight draft attempts are scoped to one topic's target: target ids are only
--- unique inside a topic, so two topics both holding "target-1" never collide.
-local function draft_key(topic_id: string, target_id: string): string
-	return topic_id .. "\0" .. target_id
-end
-update.draft_key = draft_key
-
--- Fetching and starting AI turns: always while a workbench shows, otherwise only
--- when background running is allowed. Work already in flight always finishes.
+-- Fetching and observing: always while a workbench shows, otherwise only when
+-- background running is allowed. Work already in flight always finishes.
 local function may_run(model: Model): boolean
 	return model.cfg.visible == true or model.cfg.settings.background == true
+end
+
+-- Model-backed observation (the isolated topicizer) is the only AI ordinary
+-- ingress may run, and only while you have not paused it.
+local function may_observe(model: Model): boolean
+	return model.cfg.settings.agent_enabled == true and may_run(model)
 end
 
 local function selection(model: Model): views.Selection
@@ -66,11 +57,15 @@ end
 
 local function current(model: Model): Topic?
 	local m = topic.find(model, model.selected)
-	return if m and (model.view ~= "bot" or views.shows(selection(model), m)) then m else nil
+	if not m then return nil end
+	local sel = selection(model)
+	sel.view, sel.person = "observed", nil
+	return if views.shows(sel, m) then m else nil
 end
 
+-- The default feed: every non-hidden ordinary topic in newest-first order.
 local function queue(model: Model): { Topic }
-	return views.visible(model.topics, selection(model))
+	return views.observed(model.topics, model.filter)
 end
 
 local function index_of(list: { Topic }, id: string?): number
@@ -123,93 +118,15 @@ local function has_message(b: types.ChatBucket, id: string): boolean
 	return false
 end
 
-local function target_by_id(m: Topic, id: string?): ReplyTarget?
-	if not id then return nil end
-	for _, t in m.reply_targets do
-		if t.target_id == id then return t end
-	end
-	return nil
-end
-
--- The target the middle pane is acting on: the explicit one, else the first that
--- still needs a reply, else the first. Never invents a target.
-local function selected_target(model: Model, m: Topic?): ReplyTarget?
-	if not m then return nil end
-	local t = target_by_id(m, model.target)
-	if t then return t end
-	for _, candidate in m.reply_targets do
-		if candidate.status == nil then return candidate end
-	end
-	return m.reply_targets[1]
-end
-
-local function normalize_target(model: Model, m: Topic?)
-	if not m then
-		model.target = nil
-		return
-	end
-	if target_by_id(m, model.target) then return end
-	model.target = nil
-	local chosen = selected_target(model, m)
-	if chosen then model.target = chosen.target_id end
-end
-
--- What the draft editor shows: the selected target's own text, else a deep
--- topic's task, else empty. Topic-level reply novels are never shared.
-local function field_text(model: Model, m: Topic?): string
-	if not m then return "" end
-	local t = selected_target(model, m)
-	if t then return t.edit or t.draft or "" end
-	return if status.kind(m) == "deep" then status.task_text(m) else ""
-end
-
--- Editing scope is explicit: clicking a target edits that target; clicking the
--- task card edits the topic task even when reply targets exist.
-local function editing_target(model: Model, m: Topic?): ReplyTarget?
-	if (model :: any).edit_topic then return nil end
-	return selected_target(model, m)
-end
-
-local function editor_text(model: Model, m: Topic?): string
-	if not m then return "" end
-	local t = editing_target(model, m)
-	if t then return t.edit or t.draft or "" end
-	return if status.kind(m) == "deep" then status.task_text(m) else ""
-end
-
-local function link_of(model: Model, m: Topic): string?
-	local t = selected_target(model, m)
-	if t and type(t.link) == "string" and t.link ~= "" then return t.link end
+-- The topic's link: the newest bucket's latest message.
+local function link_of(m: Topic): string?
 	local b = primary_bucket(m)
 	return if b then b.latest_link else nil
 end
 
 local function focus(model: Model, mode: string?, out: { Effect })
 	model.mode = mode
-	-- The draft and the command live on the message page; a phone must show it.
-	if mode == "draft" or mode == "command" then model.reading = true end
-	local target = if mode == "draft" then editing_target(model, current(model)) else nil
-	emit(out, { type = "focus", mode = mode, setting = model.settings_cursor, target_id = if target then target.target_id else nil })
-end
-
-local function record(m: Topic, out: { Effect })
-	emit(out, { type = "record", ids = status.ids(m), outcome = m.disposition })
-end
-
-local function resolve(model: Model, m: Topic, disposition: types.Disposition?, verb: string, out: { Effect })
-	local at = index_of(queue(model), m.id)
-	model.undo = { kind = "triage", id = m.id, previous = m.disposition }
-	m.disposition = disposition
-	if disposition ~= "muted" then topic.clear_mute(m) end
-	m.auto_task = nil
-	m.urgent = nil
-	if m.preparation and m.preparation.auto then m.preparing, m.preparation = nil, nil end
-	m.revision += 1
-	if m.task then m.task.new_messages = 0 end
-	record(m, out)
-	model.flash = verb .. "：" .. label(m)
-	topic.log(model, "你", verb .. "：" .. label(m))
-	reselect(model, at)
+	emit(out, { type = "focus", mode = mode, setting = model.settings_cursor })
 end
 
 local function emit_open(model: Model, m: Topic, link: string?, out: { Effect })
@@ -221,50 +138,26 @@ local function emit_open(model: Model, m: Topic, link: string?, out: { Effect })
 end
 
 local function open_message(model: Model, m: Topic, out: { Effect })
-	emit_open(model, m, link_of(model, m), out)
+	emit_open(model, m, link_of(m), out)
 end
 
-local function resolve_targets(model: Model, m: Topic, out: { Effect })
-	local derived = topic.resolve_targets(m)
-	if derived and m.disposition ~= derived then
-		m.disposition = (derived :: any)
-		m.revision += 1
-		record(m, out)
+-- Open one exact message the topic already holds. A URL is never accepted from
+-- outside the model: the message must exist in its own chat bucket.
+local function open_evidence(model: Model, m: Topic, value: any, out: { Effect })
+	local chat_id, message_id = nil, nil
+	if type(value) == "string" then chat_id, message_id = string.match(value, "^(.-):(.+)$") end
+	if not chat_id or chat_id == "" or not message_id or message_id == "" then
+		emit(out, { type = "toast", title = "该证据没有可用的原消息链接", detail = m.id })
+		return
 	end
-end
-
--- Copy + jump for one target only. It is never "replied" until you confirm.
-local function handoff_target(model: Model, m: Topic, t: ReplyTarget, out: { Effect }): boolean
-	if t.status == "replied" or t.status == "dismissed" then return false end
-	local reply = t.edit or t.draft or ""
-	if not string.find(reply, "%S") or status.stale(m) then
-		model.flash = "没有可交接的当前回复稿"
-		return false
+	local link: string? = nil
+	local b = m.buckets[chat_id]
+	if b then
+		for _, message in b.messages or {} do
+			if message.id == message_id then link = message.link; break end
+		end
 	end
-	emit(out, { type = "copy", text = reply })
-	emit_open(model, m, t.link, out)
-	t.status, t.handoff_at, t.spoken = "handoff", model.cfg.now, nil
-	model.flash = "已复制，去飞书发送：" .. tostring(t.chat_name or "")
-	topic.log(model, "你", "已复制并跳转：" .. tostring(t.chat_name or "") .. "（待你确认）")
-	emit(out, { type = "save-now" })
-	return true
-end
-
-local function confirm_target(model: Model, m: Topic, t: ReplyTarget, out: { Effect }): boolean
-	if t.status ~= "handoff" then return false end
-	t.status, t.spoken = "replied", nil
-	model.flash = "已确认回复：" .. tostring(t.chat_name or "")
-	emit(out, { type = "save-now" })
-	resolve_targets(model, m, out)
-	return true
-end
-
-local function dismiss_target(model: Model, m: Topic, t: ReplyTarget, out: { Effect }): boolean
-	if t.status == "replied" then return false end
-	t.status = "dismissed"
-	emit(out, { type = "save-now" })
-	resolve_targets(model, m, out)
-	return true
+	emit_open(model, m, link, out)
 end
 
 
@@ -298,10 +191,9 @@ local function select_item(model: Model, id: string, out: { Effect })
 		model.marked = {}
 	end
 	model.selected = id
+	model.target = nil
+	if model.mode then focus(model, nil, out) end
 	local m = current(model)
-	normalize_target(model, m)
-	model.draft_cursor = text.len(field_text(model, m))
-	if model.mode == "draft" then focus(model, nil, out) end
 	if m then show_images(model, m, out) end
 end
 
@@ -351,7 +243,7 @@ local function extras(model: Model, except: Topic): any
 				summary = if j and string.find(j.summary, "%S") then j.summary else text.clip(m.title or "", 200) })
 		end
 	end
-	return { me = model.me, others = others, agenda = if model.cfg.settings.use_agenda then model.agenda else nil }
+	return { me = model.me, others = others }
 end
 
 local function decision(m: Topic): string
@@ -372,11 +264,13 @@ local function task_title(m: Topic, task: string?): string
 end
 
 local function request_context(model: Model, m: Topic, out: { Effect }, retry: boolean?)
+	-- Task context exists only for an explicitly authorized bot turn; ordinary
+	-- observation never spends a model call preparing work you did not ask for.
+	if not topic.protected(m) then return end
 	if not may_run(model) and not m.auto_task then return end
 	if status.kind(m) ~= "deep" or status.stale(m) or status.settled(m) or m.hidden or m.no_agent
 		or status.muted(m)
-		or (m.disposition == "doing" and (not m.task or m.task.phase ~= "closed"))
-		or (model.mode == "draft" and model.selected == m.id) then return end
+		or (m.disposition == "doing" and (not m.task or m.task.phase ~= "closed")) then return end
 	local cached = status.task_context(m)
 	if cached and (not retry or cached.phase ~= "failed") then return end
 	local c: types.TaskContext = { gen = next_gen(model), revision = m.revision, task = status.task_text(m), phase = "thread", needs = nil }
@@ -395,11 +289,14 @@ local function publish_task(model: Model, m: Topic, p: any, prompt: string, out:
 	emit(out, { type = "write-task", id = m.id, prompt = prompt, title = title,
 		task_text = body, workspace = p.workspace, default_workspace_setting = p.default_workspace_setting,
 		revision = p.revision, session = m.analysis.session, auto = p.auto == true })
-	resolve(model, m, "doing", "已开始任务", out)
+	m.disposition, m.revision = "doing", m.revision + 1
 	emit(out, { type = "save-now" })
 end
 
 local function start_task(model: Model, m: Topic, task: string?, out: { Effect }, auto: boolean?)
+	-- Only a verified @机器人 command (or its already-authorized task) may start
+	-- workspace work. Ordinary observed topics never do.
+	if not topic.protected(m) then return end
 	if m.preparing or m.hidden or m.no_agent or status.muted(m) or (task and (status.stale(m) or status.settled(m))) then return end
 	if task then
 		request_context(model, m, out)
@@ -422,71 +319,6 @@ local function start_task(model: Model, m: Topic, task: string?, out: { Effect }
 	end
 end
 
-local function start_edit(model: Model, m: Topic, out: { Effect })
-	if status.settled(m) or m.analysis.phase == "running" or m.disposition == "doing" or status.stale(m) then return end
-	m.auto_task = nil
-	if m.preparation and m.preparation.auto then m.preparing, m.preparation = nil, nil end
-	if not selected_target(model, m) and status.kind(m) ~= "deep" then
-		local a = m.analysis
-		if not a.judgment then a.phase, a.judgment = "done", status.manual_judgment() end
-		if a.judgment and a.judgment.kind == "fyi" then a.judgment.kind = "reply" end
-	end
-	model.draft_cursor = text.len(editor_text(model, m))
-	focus(model, "draft", out)
-end
-
-local function start_chat(model: Model, out: { Effect })
-	local m = current(model)
-	if not m or model.talking or not string.find(model.command, "%S") or not status.can_adjust(m) then return end
-	if m.no_agent then model.flash = "这条不交给 AI。按 g 让 AI 分析后再聊"; return end
-	m.auto_task = nil
-	if m.preparation and m.preparation.auto then m.preparing, m.preparation = nil, nil end
-	local said = model.command
-	model.command, model.command_cursor, model.talking = "", 0, m.id
-	model.chat_request = { id = m.id, gen = next_gen(model), revision = m.revision,
-		context_epoch = m.context_epoch, said = said, decision_before = decision(m), stage = "model" }
-	table.insert(m.talk, { me = true, text = said })
-	model.flash = "AI 正在回答…"
-	topic.log(model, "你", "对 AI 说：" .. said)
-	emit(out, { type = "save-now" })
-	emit(out, { type = "converse", id = m.id, topic = m, gen = model.chat_request.gen, revision = m.revision,
-		context_epoch = m.context_epoch, said = said, extras = extras(model, m), current = {
-			decision = decision(m), draft = field_text(model, m), task = status.task_text(m), workspace = status.task_workspace(m),
-		} })
-end
-
-local function primary(model: Model, m: Topic, confirmed: boolean, out: { Effect })
-	if status.needs_confirm(m) and not confirmed then
-		local j = m.analysis.judgment
-		model.flash = if (m :: any).task_workspace_unconfirmed then "旧任务的执行目录无法安全迁移，请核对可见目录并点击确认"
-			else "这条涉及" .. (if j then j.risk else "高风险动作") .. "，请点击按钮确认后再执行"
-		return
-	end
-	local action = status.next_action(m).key
-	if action == "archive" then
-		resolve(model, m, "archived", "已归档", out)
-	elseif action == "copy" then
-		local t = selected_target(model, m)
-		if t and handoff_target(model, m, t, out) then reselect(model, nil) end
-	elseif action == "task" then
-		start_task(model, m, status.task_text(m), out)
-	elseif action == "retry-context" then
-		request_context(model, m, out, true)
-	elseif action == "jump" then
-		if m.task then m.task.new_messages = 0 end
-		emit(out, { type = "open-task", id = m.id })
-	elseif action == "reopen" then
-		if (m :: any).task_workspace_unconfirmed then
-			m.disposition = nil
-			m.revision += 1
-			record(m, out)
-			model.flash = "请先核对执行目录，再确认开始新任务"
-		else
-			start_task(model, m, if m.analysis.judgment then status.task_text(m) else nil, out)
-		end
-	end
-end
-
 -- Looks up the mute preferences that now decide visibility but are unknown, after
 -- a rule or setting change; a refresh looks up every relevant chat itself.
 local function lookup_missing_mutes(model: Model, out: { Effect })
@@ -503,25 +335,15 @@ local function invalidate_clusters(model: Model)
 	model.cluster_request = nil
 end
 
-local function invalidate_topic_drafts(model: Model, t: Topic)
-	for key, request in model.drafting do
-		if type(request) == "table" and request.topic_id == t.id then model.drafting[key] = nil end
-	end
-end
-
 -- Split, merge, mute, stop and rule changes cancel every callback scoped to a
--- topic: no old analysis may install a session/judgment, no old draft may land,
--- and no automatic task may launch afterwards.
+-- topic: no old analysis may install a session or judgment and no automatic
+-- task may launch afterwards.
 local function cancel_topic_callbacks(model: Model, t: Topic, bump: boolean?)
 	if bump then topic.bump_epoch(t) end
 	if t.analysis.phase == "running" then t.analysis.phase = "queued" end
 	t.analysis.stage, t.analysis.error = nil, nil
 	t.analysis.reanalyze, t.analysis.stopping = false, nil
 	t.preparation, t.preparing, t.auto_task = nil, nil, nil
-	invalidate_topic_drafts(model, t)
-	if model.chat_request and model.chat_request.id == t.id then
-		model.chat_request, model.talking = nil, nil
-	end
 end
 
 -- Rules changing while fetch or analysis is in flight must not leak a now-blocked
@@ -529,18 +351,8 @@ end
 local function reconcile_blocked(model: Model)
 	for _, t in model.topics do
 		if t.hidden or t.no_agent or status.muted(t) then
-			local drafting = false
-			for _, request in model.drafting do
-				if type(request) == "table" and request.topic_id == t.id then drafting = true; break end
-			end
-			local active = t.analysis.phase == "running"
-				or (model.chat_request and model.chat_request.id == t.id)
-			if active or drafting then
-				cancel_topic_callbacks(model, t, true)
-			else
-				t.preparation, t.preparing, t.auto_task = nil, nil, nil
-				invalidate_topic_drafts(model, t)
-			end
+			if t.analysis.phase == "running" then cancel_topic_callbacks(model, t, true)
+			else t.preparation, t.preparing, t.auto_task = nil, nil, nil end
 		end
 	end
 end
@@ -596,68 +408,18 @@ local function setting_changed(model: Model, id: string, value: any, out: { Effe
 		reconcile_blocked(model)
 	end
 	if id == "bot_profile" then
-		if model.mode == "draft" or model.mode == "command" then focus(model, nil, out) end
+		if model.mode then focus(model, nil, out) end
 		model.selected, model.reading, model.dialog = nil, nil, nil
 		model.command, model.command_cursor = "", 0
+	end
+	if id == "agent_enabled" or id == "background" then
+		-- Pending evidence is never stranded: the next advance opens a fresh
+		-- debounce window instead of reusing an old one while paused.
+		(model :: any).cluster_at = nil
 	end
 	reselect(model, 1)
 	lookup_missing_mutes(model, out)
 	if id == "chat_scope" or id == "chat_limit" or id == "chat_whitelist" then refresh(model, false, out) end
-end
-
--- The last step of a refresh: read status for what is shown and still open.
-local function read_status(model: Model, gen: number, fresh: { string }, out: { Effect })
-	local added = 0
-	for _, id in fresh do
-		local it = topic.find(model, id)
-		if it and not it.disposition and not it.hidden then added += 1 end
-	end
-	local ids = {}
-	for _, it in model.topics do
-		if not it.hidden and not status.settled(it) then for _, id in status.ids(it) do table.insert(ids, id) end end
-	end
-	emit(out, { type = "read-status", gen = gen, ids = ids, added = added })
-end
-
-local function undo(model: Model, out: { Effect })
-	local last = model.undo
-	if not last then return end
-	model.undo = nil
-	if last.kind == "rule" then
-		change_rule(model, last.chat_id, last.previous, out)
-		model.flash, model.selected = "已撤销会话规则", last.id
-		reselect(model, 1)
-	else
-		local m = topic.find(model, last.id)
-		if not m then return end
-		m.disposition = last.previous
-		m.revision += 1
-		record(m, out)
-		model.flash = "已撤销：" .. label(m)
-		topic.log(model, "你", "撤销了对 " .. label(m) .. " 的操作")
-		model.view, model.person, model.selected = "pending", nil, m.id
-		model.draft_cursor = text.len(field_text(model, m))
-	end
-end
-
--- Stops one running analysis. Before the model starts there is nothing to kill;
--- after, the process is signalled and its callback reports the stop. A stopped
--- topic waits for r: it is never picked up again by the queue on its own.
-local function stop_analysis(model: Model, m: Topic, out: { Effect })
-	local a = m.analysis
-	m.urgent, m.auto_task = nil, nil
-	if m.preparation and m.preparation.auto then m.preparing, m.preparation = nil, nil end
-	invalidate_topic_drafts(model, m)
-	if a.phase ~= "running" or a.stopping then return end
-	if a.stage == "model" then
-		a.stopping = true
-		emit(out, { type = "stop-analysis", id = m.id, gen = a.gen })
-		model.flash = "正在停止分析：" .. label(m)
-	else
-		a.phase, a.stage, a.error, a.reanalyze = "failed", nil, STOPPED, false
-		model.flash = "已停止分析：" .. label(m)
-		topic.log(model, "你", "停止了对 " .. label(m) .. " 的分析")
-	end
 end
 
 local function trimmed(value: any): string
@@ -841,16 +603,6 @@ local function apply_target_hints(m: Topic, j: types.Judgment, out: { Effect })
 	end
 end
 
-local function same_citations(a: { string }?, b: { string }?): boolean
-	local left = a or {}
-	local right = b or {}
-	if #left ~= #right then return false end
-	local set = {}
-	for _, id in left do set[id] = true end
-	for _, id in right do if not set[id] then return false end end
-	return true
-end
-
 -- Images for one analysis: trigger messages first, then other bucket evidence.
 local function image_paths(model: Model, m: Topic, out: { Effect }): ({ string }, boolean)
 	if not model.cfg.settings.agent_images then return {}, false end
@@ -897,17 +649,6 @@ local function begin_analysis(model: Model, m: Topic, out: { Effect })
 	emit(out, { type = "continue" })
 end
 
-local function dirt(model: Model, m: Topic): boolean
-	return m.hidden or m.no_agent or status.muted(m)
-end
-
-local function ready(model: Model, m: Topic): boolean
-	local a = m.analysis
-	return a.phase == "queued" and not dirt(model, m) and not m.preparing
-		and (not m.disposition or m.disposition == "snoozed")
-		and (not a.settle_at or a.settle_at <= model.cfg.now)
-end
-
 -- The topicizer runs on a short debounce so a burst lands in one batch.
 -- Ingest owns the pure planner/validator: cluster.next returns a plan with
 -- deterministic local routes plus the bounded AI batch.
@@ -928,7 +669,9 @@ local function apply_local(model: Model, plan: any): boolean
 end
 
 local function schedule_cluster(model: Model, out: { Effect })
-	if not may_run(model) then return end
+	-- A paused workbench keeps pending evidence untouched and never arms a wake;
+	-- enabling observation later opens the debounce window again.
+	if not may_observe(model) then return end
 	local state = model :: any
 	if next(model.pending_clusters) == nil then
 		state.cluster_at = nil
@@ -956,50 +699,9 @@ local function schedule_cluster(model: Model, out: { Effect })
 	emit(out, { type = "cluster", gen = plan.gen, batch = plan.batch })
 end
 
--- Drafts are per target, isolated, and only for the selected topic. An edited or
--- already decided target is never drafted again.
-local function can_draft(model: Model, m: Topic, t: ReplyTarget): boolean
-	if m.analysis.phase ~= "done" or status.stale(m) or dirt(model, m) then return false end
-	if t.status ~= nil or (t.edit and string.find(t.edit, "%S")) then return false end
-	-- Re-draft when evidence changed since the last suggestion.
-	if t.draft ~= "" and t.based_on_revision == m.revision then return false end
-	return true
-end
-
-local function schedule_drafts(model: Model, selected: Topic?, out: { Effect })
-	if not may_run(model) or not selected then return end
-	if dirt(model, selected) then return end
-	for _, t in selected.reply_targets do
-		local key = draft_key(selected.id, t.target_id)
-		local attempt = model.drafting[key]
-		local hold = false
-		if attempt then
-			if attempt.failed then
-				-- A failed draft waits for new evidence/citations or an explicit retry.
-				if attempt.revision == selected.revision and attempt.epoch == selected.context_epoch then
-					hold = true
-				else
-					model.drafting[key] = nil
-					attempt = nil
-				end
-			elseif attempt.revision ~= selected.revision or attempt.epoch ~= selected.context_epoch then
-				model.drafting[key] = nil
-				attempt = nil
-			end
-		end
-		if not hold and not attempt and can_draft(model, selected, t) then
-			local gen = next_gen(model)
-			model.drafting[key] = { gen = gen, revision = selected.revision, epoch = selected.context_epoch,
-				topic_id = selected.id, cited = t.cited_chat_ids }
-			emit(out, { type = "draft", id = selected.id, topic = selected, gen = gen, revision = selected.revision,
-				target_id = t.target_id, extras = extras(model, selected) })
-		end
-	end
-end
-
 local function advance(model: Model, out: { Effect })
-	-- Finish pending image prerequisites and task prerequisites. No nested callback
-	-- mutates a topic.
+	-- Finish pending bot task prerequisites. Only a verified @机器人 turn can hold
+	-- one; no nested callback mutates a topic.
 	for _, m in model.topics do
 		local a = m.analysis
 		if a.phase == "running" and a.stage == "images" then
@@ -1013,9 +715,8 @@ local function advance(model: Model, out: { Effect })
 			m.context, m.auto_task = nil, nil
 			if m.preparation and m.preparation.auto then m.preparing, m.preparation = nil, nil end
 		end
-		if model.selected == m.id and not m.preparing then request_context(model, m, out) end
 		local c = status.task_context(m)
-		if c and c.phase == "thread" and (may_run(model) or m.auto_task) then
+		if c and c.phase == "thread" and topic.protected(m) and (may_run(model) or m.auto_task) then
 			c.phase = "model"
 			emit(out, { type = "context", id = m.id, topic = m, gen = c.gen, revision = c.revision,
 				context_epoch = m.context_epoch, task = c.task })
@@ -1038,57 +739,26 @@ local function advance(model: Model, out: { Effect })
 				context_epoch = m.context_epoch, task = p.task })
 		end
 	end
-	local chat = model.chat_request
-	if chat and chat.stage == "thread" then
-		local m = topic.find(model, chat.id)
-		if not m then model.chat_request, model.talking = nil, nil
-		else
-			chat.stage = "model"
-			emit(out, { type = "converse", id = m.id, topic = m, gen = chat.gen, revision = chat.revision,
-				context_epoch = m.context_epoch, extras = extras(model, m), said = chat.said, current = {
-					decision = decision(m), draft = field_text(model, m), task = status.task_text(m),
-					workspace = status.task_workspace(m),
-				} })
-		end
-	end
-	-- Running work is counted from the model, never by increment/decrement callbacks.
-	local active = 0
-	for _, m in model.topics do if m.analysis.phase == "running" then active += 1 end end
-	-- What you asked for through the bot starts now: no settling, backlog,
-	-- concurrency limit, pause or background switch holds it back.
-	for _, m in model.topics do
-		if m.urgent and m.analysis.phase == "queued" and not m.hidden and not m.preparing then
-			begin_analysis(model, m, out)
-			active += 1
-		end
-	end
-	local selected = current(model)
-	while model.queue_enabled and may_run(model) and active < model.cfg.settings.concurrency do
-		local chosen: Topic? = selected
-		if not (chosen and ready(model, chosen) and (chosen == selected or not chosen.analysis.backlog)) then
-			chosen = nil
-			for _, m in views.visible(model.topics, { view = "pending", filter = "all" }) do
-				if ready(model, m) and not m.analysis.backlog then chosen = m; break end
+	-- Only a fresh, in-process @机器人 command may spend a model turn. A saved
+	-- bot_profile or instruction is provenance, never standing authorization, and
+	-- ordinary selection, refresh and init never enqueue a turn.
+	local profile = bot_profile(model)
+	if profile ~= "" then
+		for _, m in model.topics do
+			if m.urgent and m.analysis.phase == "queued" and not m.hidden and not m.preparing
+				and not status.muted(m) and not status.settled(m) and m.bot_profile == profile then
+				begin_analysis(model, m, out)
 			end
 		end
-		if not chosen then break end
-		begin_analysis(model, chosen, out)
-		active += 1
 	end
-	normalize_target(model, selected)
 	schedule_cluster(model, out)
-	schedule_drafts(model, selected, out)
-	-- Timers: settle deadlines and the topicizer debounce share one wake slot.
+	-- Ordering came from the observed feed; a bot turn already has no settle wait.
+	-- Timers: only the topicizer debounce needs a wake slot, and only while
+	-- model-backed observation is allowed.
 	local soonest: number? = nil
-	for _, m in model.topics do
-		local a = m.analysis
-		if a.phase == "queued" and a.settle_at and a.settle_at > model.cfg.now then
-			soonest = math.min(soonest or a.settle_at, a.settle_at)
-		end
-	end
-	if next(model.pending_clusters) ~= nil and not model.cluster_request and may_run(model) then
+	if may_observe(model) and next(model.pending_clusters) ~= nil and not model.cluster_request then
 		local at = ((model :: any).cluster_at or 0) + CLUSTER_DEBOUNCE
-		if at > model.cfg.now then soonest = math.min(soonest or at, at) end
+		if at > model.cfg.now then soonest = at end
 	end
 	if soonest ~= model.wake_at then
 		model.wake_at = soonest
@@ -1196,23 +866,11 @@ local function action(model: Model, event: Event, out: { Effect })
 	elseif name == "thread-view" then
 		if value == "chat" or value == "timeline" then model.thread_view = value end
 	elseif name == "refresh" then refresh(model, false, out)
-	elseif name == "stop-all" then
-		local stopped = 0
-		for _, it in model.topics do
-			it.urgent, it.auto_task = nil, nil
-			if it.preparation and it.preparation.auto then it.preparing, it.preparation = nil, nil end
-			if it.analysis.phase == "running" then stop_analysis(model, it, out); stopped += 1 end
-		end
-		if model.cfg.settings.agent_enabled then setting_changed(model, "agent_enabled", false, out) end
-		model.flash = "已停止 " .. tostring(stopped) .. " 个分析并暂停自动分析；可在设置中重新开启"
-		topic.log(model, "你", model.flash :: string)
 	elseif name == "load-more" then refresh(model, true, out)
 	elseif name == "settings" then
 		focus(model, nil, out)
 		model.page = if model.page == "settings" then nil else "settings"
 		if not model.page then refresh(model, false, out) end
-	elseif name == "undo" then undo(model, out)
-	elseif name == "run-command" then start_chat(model, out)
 	elseif name == "set" then
 		local id, at = string.match(value or "", "^([%w_]+):(%d+)$")
 		if id and schema.known(id) then
@@ -1229,247 +887,33 @@ local function action(model: Model, event: Event, out: { Effect })
 	elseif name == "back" then model.reading = nil
 	elseif name == "related" then
 		if type(value) == "string" and topic.find(model, value) then model.dialog = value end
-	elseif name == "mark" then
-		if type(value) == "string" then
-			local marked = model.marked or {}
-			model.marked = marked
-			if marked[value] then marked[value] = nil else marked[value] = true end
-		end
 	elseif not m then return
-	elseif name == "mute" then
-		if m.disposition ~= "muted" then
-			model.undo = nil
-			topic.set_muted(model, m.id, true, out)
-			cancel_topic_callbacks(model, m)
-			invalidate_clusters(model)
-			m.auto_task, m.urgent = nil, nil
-			model.flash = "已静默：" .. label(m) .. "，将静默吸收新消息"
-			topic.log(model, "你", model.flash :: string)
-			reselect(model, index_of(queue(model), m.id))
-		end
-	elseif name == "unmute" then
-		if m.disposition == "muted" then
-			topic.set_muted(model, m.id, false, out)
-			cancel_topic_callbacks(model, m)
-			invalidate_clusters(model)
-			m.analysis.phase, m.analysis.settle_at, m.analysis.reanalyze = "queued", nil, false
-			model.flash = "已解除静默：" .. label(m)
-			topic.log(model, "你", model.flash :: string)
-			reselect(model, nil)
-		end
-	elseif name == "split" then
-		local ids = {}
-		if type(value) == "string" and value ~= "" then table.insert(ids, value)
-		else for id in model.marked or {} do table.insert(ids, id) end end
-		if #ids == 0 then
-			model.flash = "请先选择要拆出的消息"
-		else
-			local made = topic.split(model, m.id, ids, out)
-			cancel_topic_callbacks(model, m)
-			if made then cancel_topic_callbacks(model, made) end
-			invalidate_clusters(model)
-			model.marked = {}
-			if made then
-				model.selected, model.dialog = made.id, nil
-				model.flash = "已拆分为新 Topic"
-				reselect(model, nil)
-			end
-		end
-	elseif name == "merge" then
-		if type(value) == "string" and value ~= m.id and topic.find(model, value) then
-			local blocker = topic.merge_blocker(model, m.id, value)
-			if not blocker and topic.merge_topics(model, m.id, value, out) then
-				invalidate_clusters(model)
-				local merged = topic.find(model, value)
-				if merged then cancel_topic_callbacks(model, merged) end
-				model.selected, model.marked = value, {}
-				model.flash = "已合并到目标 Topic"
-				reselect(model, nil)
-			elseif blocker then
-				model.flash = blocker
-				topic.log(model, "你", blocker)
-			else
-				model.flash = "无法合并这两个 Topic"
-			end
-		end
-	elseif name == "select-target" then
-		local t = target_by_id(m, value)
-		if t then
-			model.target = t.target_id
-			model.draft_cursor = text.len(field_text(model, m))
-			if model.mode == "draft" then focus(model, nil, out) end
-		end
-	elseif name == "target-move" then
-		local at = nil
-		for i, t in m.reply_targets do if t.target_id == model.target then at = i end end
-		if #m.reply_targets > 0 then
-			local direction = if tonumber(value) == -1 then -1 else 1
-			local next_at = math.clamp((at or 0) + direction, 1, #m.reply_targets)
-			model.target = m.reply_targets[next_at].target_id
-			model.draft_cursor = text.len(field_text(model, m))
-		end
-	elseif name == "confirm-target" then
-		local t = target_by_id(m, value)
-		if t then confirm_target(model, m, t, out); reselect(model, nil) end
-	elseif name == "handoff-target" then
-		local t = target_by_id(m, value)
-		if t then handoff_target(model, m, t, out); reselect(model, nil) end
-	elseif name == "dismiss-target" then
-		local t = target_by_id(m, value)
-		if t then dismiss_target(model, m, t, out); reselect(model, nil) end
-	elseif name == "cite" then
-		local t = selected_target(model, m)
-		if t and type(value) == "string" then
-			if not m.buckets[value] then return end
-			local cited = {}
-			local found = false
-			for _, id in t.cited_chat_ids do
-				if id == value then found = true else table.insert(cited, id) end
-			end
-			if not found then table.insert(cited, value) end
-			t.cited_chat_ids = cited
-			-- The old suggestion was built from another source set; it cannot survive.
-			t.draft, t.based_on_revision = "", nil
-			model.drafting[draft_key(m.id, t.target_id)] = nil
-			emit(out, { type = "save-now" })
-		end
 	elseif name == "open-thread" then focus(model, nil, out); model.dialog = m.id
-	elseif name == "primary" or name == "confirm-task" then
-		if name ~= "confirm-task" or status.needs_confirm(m) then primary(model, m, name == "confirm-task", out) end
-	elseif name == "copy" then
-		if status.stale(m) then model.flash = "有新消息，等新的判断出来再复制"
-		else
-			local t = selected_target(model, m)
-			if t and handoff_target(model, m, t, out) then reselect(model, nil) end
-		end
-	elseif name == "confirm-reply" then
-		local t = selected_target(model, m)
-		if t then confirm_target(model, m, t, out); reselect(model, nil) end
-	elseif name == "archive" then
-		if not status.settled(m) then resolve(model, m, "archived", "已归档", out) end
-	elseif name == "open-task" then
-		if m.disposition == "doing" then
-			if m.task then m.task.new_messages = 0 end
-			emit(out, { type = "open-task", id = m.id })
-		else start_task(model, m, nil, out) end
-	elseif name == "force" then
-		local a = m.analysis
-		if status.settled(m) or a.phase == "running" or (a.judgment and not a.judgment.manual) then return end
-		a.judgment, a.force, a.phase, a.backlog, a.settle_at = nil, true, "queued", false, nil
-		m.no_agent = false
-	elseif name == "snooze" then
-		if m.disposition == "snoozed" then
-			model.undo, m.disposition = nil, nil
-			m.revision += 1; record(m, out)
-			model.flash = "已移回待处理：" .. label(m); reselect(model, nil)
-		elseif not status.settled(m) and m.disposition ~= "muted" then resolve(model, m, "snoozed", "稍后处理", out) end
-	elseif name == "redraft" or name == "retry" then
-		-- An explicit retry is the only thing that lifts a latched draft failure.
-		for key, request in model.drafting do
-			if type(request) == "table" and request.topic_id == m.id and request.failed then
-				model.drafting[key] = nil
-			end
-		end
-		if m.analysis.phase == "failed" then m.analysis.phase, m.analysis.settle_at = "queued", nil end
-	elseif name == "retry-context" then request_context(model, m, out, true)
-	elseif name == "stop" then stop_analysis(model, m, out)
-	elseif name == "edit" then
-		-- Keyboard edit defaults to a reply target when one exists; the task card
-		-- sets the topic scope explicitly via the focus event.
-		(model :: any).edit_topic = #m.reply_targets == 0
-		start_edit(model, m, out)
-	elseif name == "open" then open_message(model, m, out)
-	elseif name == "open-chat" then
-		if type(value) == "string" and m.buckets[value] then
-			emit_open(model, m, m.buckets[value].latest_link, out)
-		end
-	elseif name == "star" then
-		model.flash = "跨群 Topic 请在飞书中按发送者星标"
-	elseif name == "hide-chat" or name == "manual-chat" then
-		local chat_id = if type(value) == "string" and value ~= "" then value
-			elseif selected_target(model, m) then (selected_target(model, m) :: ReplyTarget).chat_id else nil
-		if not chat_id then
-			local b = primary_bucket(m)
-			chat_id = if b then b.chat_id else nil
-		end
-		if not chat_id then return end
-		local mode = if name == "hide-chat" then "hide" else "manual"
-		local before = model.cfg.rules[chat_id]
-		local rule = if before and before.mode == mode then nil else { mode = mode, name = (m.buckets[chat_id] and m.buckets[chat_id].chat_name) or chat_id }
-		model.undo = { kind = "rule", id = m.id, chat_id = chat_id, previous = before }
-		change_rule(model, chat_id, rule, out)
-		model.flash = if not rule then "已移除规则：" .. chat_id
-			elseif mode == "hide" then "不再显示：" .. chat_id else "不再交给 AI 分析：" .. chat_id
-		topic.log(model, "你", model.flash :: string)
+	elseif name == "open-evidence" then open_evidence(model, m, value, out)
 	end
 end
 
--- A focused field owns character keys; shortcuts never run while it is editing.
+-- A focused field owns character keys. Only settings fields remain; there is no
+-- draft or AI-command editor in the observation-only workbench.
 local function edit_key(model: Model, key: any, out: { Effect }): boolean
-	if key.name == "escape" then focus(model, nil, out); return true end
-	local mode = model.mode
-	if mode == "setting" then
+	if model.mode == "setting" and key.name ~= "escape" then
 		if key.name == "enter" then focus(model, nil, out); return true end
 		local field = { text = model.cfg.settings[model.settings_cursor], cursor = model.field_cursor }
 		local changed = text.key(field, key)
 		setting_changed(model, model.settings_cursor, field.text, out)
 		model.field_cursor = field.cursor
 		return changed
-	elseif mode == "command" then
-		local m = current(model)
-		if m and not status.can_adjust(m) then focus(model, nil, out); return true end
-		if key.name == "enter" then focus(model, nil, out); start_chat(model, out); return true end
-		local field = { text = model.command, cursor = model.command_cursor }
-		local changed = text.key(field, key)
-		model.command, model.command_cursor = field.text, field.cursor
-		return changed
 	end
-	local m = current(model)
-	if not m or (status.settled(m) or m.analysis.phase == "running" or m.disposition == "doing" or status.stale(m)) then
-		focus(model, nil, out); return true
-	end
-	local before = editor_text(model, m)
-	local field = { text = before, cursor = model.draft_cursor }
-	local changed = text.key(field, if key.name == "enter" then { name = "paste", text = "\n" } else key)
-	if field.text ~= before then
-		local t = editing_target(model, m)
-		if t then
-			-- A target's own text is independent: it does not invalidate other
-			-- targets' suggestions or the topic revision.
-			t.edit = field.text
-		else
-			if status.kind(m) == "deep" then m.edits.task = field.text else m.edits.task = nil end
-			m.revision += 1
-			m.context, m.auto_task = nil, nil
-			m.preparing, m.preparation = nil, nil
-		end
-	end
-	model.draft_cursor = field.cursor
-	return changed
+	focus(model, nil, out)
+	return true
 end
 
 -- Apply an event to the owned model and return effects. `false` means a key did
 -- nothing and Tern need not render/save. Every async path validates its generation.
 function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 	local out: { Effect } = {}
-	if model.view == "bot" then
-		local selected = topic.find(model, model.selected)
-		if selected and not views.shows(selection(model), selected) then
-			model.selected, model.reading = nil, nil
-			if model.mode == "draft" or model.mode == "command" then focus(model, nil, out) end
-			reselect(model, 1)
-		end
-		local dialog = topic.find(model, model.dialog)
-		if dialog and not views.shows(selection(model), dialog) then model.dialog = nil end
-	end
 	local m = if type(event.id) == "string" then topic.find(model, event.id) else nil
 	local ty = event.type
-	local editing = if model.mode == "draft" then current(model) else nil
-	if ty == "select" or ty == "move" or ty == "read-status" or ty == "setting" then
-		model.queue_enabled = true
-	elseif ty == "action" and PUMP_ACTIONS[event.name] then
-		model.queue_enabled = true
-	elseif ty == "init" and not model.loaded then model.queue_enabled = true end
 	if ty == "init" or ty == "tick" or ty == "wake" then
 		local expired = topic.expire_muted(model, model.cfg.now)
 		if expired > 0 then
@@ -1488,7 +932,7 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		elseif may_run(model) then refresh(model, false, out) end
 	elseif ty == "action" then action(model, event, out)
 	elseif ty == "select" then
-		if m and (model.view ~= "bot" or views.shows(selection(model), m)) then
+		if m and views.shows(selection(model), m) then
 			select_item(model, m.id, out); model.reading = true
 			if event.open then open_message(model, m, out) end
 		end
@@ -1500,21 +944,6 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 			model.settings_cursor = event.setting
 			model.field_cursor = text.len(model.cfg.settings[event.setting])
 			focus(model, "setting", out)
-		elseif event.mode == "command" then
-			local selected = current(model)
-			if selected and status.can_adjust(selected) then focus(model, "command", out) end
-		elseif event.mode == "draft" then
-			local selected = current(model)
-			if selected then
-				if type(event.target) == "string" and target_by_id(selected, event.target) then
-					model.target, (model :: any).edit_topic = event.target, false
-				elseif event.target == nil then
-					(model :: any).edit_topic = true
-				else
-					return out, false
-				end
-				start_edit(model, selected, out)
-			end
 		end
 	elseif ty == "field-key" then
 		if not edit_key(model, event.key, out) then return out, false end
@@ -1570,34 +999,29 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 			model.loading, model.loading_more = false, false
 			model.problem = append_error(model.problem, event.error)
 		else
-			local before = {}; for _, old in model.topics do before[old.id] = true end
+			local more = model.loading_more
 			model.me = event.me or model.me
 			if event.error then model.problem = append_error(model.problem, event.error) end
 			cluster.prune(model, model.cfg.now, tonumber(model.cfg.settings.lookback_days) or 0)
-			if event.agenda ~= nil or not model.cfg.settings.use_agenda then model.agenda = event.agenda end
 			model.cursors = event.cursors or model.cursors
 			local rotation: any = event.rotation
 			model.chat_rotation = if rotation then rotation.token else nil
 			topic.apply_rules(model)
 			reconcile_blocked(model)
-			local fresh = {}
-			if model.loading_more then
-				for _, it in model.topics do
-					if not before[it.id] then it.analysis.backlog = true; table.insert(fresh, it.id) end
-				end
-			end
 			-- Mute preferences are read only for chats still in question, never for
 			-- blocked chats or finished topics.
 			local chats = topic.mute_chats(model)
-			if #chats > 0 then
-				emit(out, { type = "chat-settings", gen = event.gen, ids = chats, fresh = fresh })
-			else
-				read_status(model, event.gen, fresh, out)
+			if #chats > 0 then emit(out, { type = "chat-settings", gen = event.gen, ids = chats }) end
+			model.loading, model.loading_more, model.loaded = false, false,
+				model.loaded or model.problem == nil or #model.topics > 0
+			if more and not model.problem then
+				model.flash = if update.has_more(model) then "又加载了一页消息，可以继续加载" else "这段时间内的消息都已加载"
 			end
+			reselect(model, nil)
 		end
 	elseif ty == "chat-settings" then
 		if event.gen and event.gen ~= model.fetch_gen then return out, false end
-		-- Keep what is known for chats still in the queue; a chat that was asked
+		-- Keep what is known for chats still in the feed; a chat that was asked
 		-- about but could not be read loses its old answer and stays hidden.
 		local present, prefs = {}, {}
 		for _, it in model.topics do for chat_id in it.buckets do present[chat_id] = true end end
@@ -1606,45 +1030,11 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		model.chat_settings = prefs
 		if event.error then model.problem = append_error(model.problem, event.error) end
 		topic.apply_rules(model)
-		if event.gen then read_status(model, event.gen, event.fresh or {}, out) else reselect(model, nil) end
-	elseif ty == "read-status" then
-		if event.gen ~= model.fetch_gen then return out, false end
-		if event.error then model.problem = append_error(model.problem, "已读状态：" .. event.error) end
-		for _, it in model.topics do
-			if not it.hidden and not status.settled(it) then
-				local read: boolean? = true
-				for _, id in status.ids(it) do
-					if event.found[id] == false then read = false; break elseif event.found[id] == nil then read = nil end
-				end
-				(it :: any).is_read = read
-			end
-		end
-		if not model.backlog_marked then
-			model.backlog_marked = true
-			for at, it in views.visible(model.topics, { view = "pending", filter = "all" }) do
-				it.analysis.backlog = at > model.cfg.settings.backlog
-			end
-		end
-		if model.loading_more and not model.problem then
-			model.flash = if event.added > 0 then "又加载了 " .. tostring(event.added) .. " 条待处理消息，选中后才会分析"
-				elseif update.has_more(model) then "这一页没有新的待处理消息，可以继续加载" else "这段时间内的消息都已加载"
-		end
-		model.loading, model.loading_more, model.loaded = false, false, model.loaded or model.problem == nil or #model.topics > 0
-		for _, it in model.topics do
-			if status.settled(it) and not (model.undo and model.undo.id == it.id) then
-				if it.analysis.session then emit(out, { type = "forget", session = it.analysis.session }); it.analysis.session = nil end
-				emit(out, { type = "delete-task", id = it.id })
-			elseif not it.hidden then
-				for _, t in it.reply_targets do
-					if t.status == "handoff" and not t.spoken and model.me then
-						emit(out, { type = "spoken", id = it.id, target_id = t.target_id, revision = it.revision,
-							chat_id = t.chat_id, me = model.me, since = t.handoff_at or model.cfg.now })
-					end
-				end
-			end
-		end
-		emit(out, { type = "poll-tasks" })
 		reselect(model, nil)
+	elseif ty == "read-status" then
+		-- Retired: browsing no longer reads message status. In-flight old replies
+		-- from a previous build are dropped instead of mutating the feed.
+		return out, false
 	elseif ty == "thread" and m then
 		-- Evidence refresh for one bucket: dedupe by message id, never reorder live data.
 		local b = if type(event.bucket) == "string" then m.buckets[event.bucket] else nil
@@ -1679,9 +1069,14 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 			a.phase, a.error, a.stage, a.reanalyze = "failed", STOPPED, nil, false
 			topic.log(model, "AI", label(m) .. "：已手动停止分析")
 		elseif not epoch_ok or not revision_ok or a.reanalyze then
-			-- Never keep a judgment or advance a watermark for stale inputs.
+			-- Never keep a judgment or advance a watermark for stale inputs. Only a
+			-- turn minted in this process may re-read its own newer evidence; a
+			-- reloaded history is never re-authorized.
 			a.phase, a.stage, a.reanalyze = "queued", nil, false
 			m.auto_task = auto or nil
+			if m.bot_profile ~= nil and m.bot_profile ~= "" and m.bot_profile == bot_profile(model) then
+				m.urgent = true
+			end
 		elseif event.error then
 			if m.preparation and m.preparation.auto then m.preparation = nil end
 			a.phase, a.error, a.stage, a.reanalyze = "failed", event.error, nil, false
@@ -1694,6 +1089,7 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		else
 			a.session, a.run = event.session or a.session, event.run or a.run
 			a.phase, a.error, a.stage, a.judgment = "done", nil, nil, event.judgment
+			m.auto_task = auto or nil
 			local state: any = m
 			state.task_workspace_unconfirmed = nil
 			m.context, m.preparing, m.preparation = nil, nil, nil
@@ -1719,7 +1115,6 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 			end)(), sender = label(m), why_shown = m.involvement, result = {
 				decision = decision(m), priority = j.pri, summary = j.summary, why = j.why,
 				draft = "", risk = j.risk, task = table.clone(j.task) } }, out, event.run and event.run.cwd)
-			if model.selected == m.id then model.draft_cursor = text.len(field_text(model, m)) end
 			topic.log(model, "AI", label(m) .. "：标记为 " .. j.pri .. "，" .. status.LABELS[j.kind][1])
 			request_context(model, m, out)
 			-- Your authenticated @bot command confirms handoff, not tool permissions.
@@ -1729,37 +1124,6 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 				topic.log(model, "AI", label(m) .. "：按机器人指令准备任务")
 			end
 		end
-	elseif ty == "drafted" and m then
-		local target_key = if type(event.target_id) == "string" then event.target_id else nil
-		if not target_key then return out, false end
-		local key = draft_key(m.id, target_key)
-		local attempt = model.drafting[key]
-		if not attempt or attempt.failed or attempt.gen ~= event.gen then return out, false end
-		if attempt.topic_id ~= nil and attempt.topic_id ~= m.id then return out, false end
-		if attempt.epoch ~= m.context_epoch then
-			model.drafting[key] = nil
-			return out, false
-		end
-		local t = target_by_id(m, target_key)
-		if not t then
-			model.drafting[key] = nil
-			return out, false
-		end
-		if event.error then
-			-- Latch the failure to this evidence so unrelated events cannot spin.
-			model.drafting[key] = { failed = true, revision = attempt.revision, epoch = attempt.epoch,
-				topic_id = attempt.topic_id, cited = attempt.cited }
-			model.flash = "对外回复稿生成失败：" .. tostring(event.error)
-			return out, true
-		end
-		model.drafting[key] = nil
-		local request: any = if type(event.request) == "table" then event.request else {}
-		if t.status ~= nil then return out, false end
-		if request.revision == nil or request.revision ~= m.revision then return out, false end
-		if type(request.topic_id) == "string" and request.topic_id ~= m.id then return out, false end
-		if type(request.target_id) == "string" and request.target_id ~= t.target_id then return out, false end
-		if not same_citations(request.cited_chat_ids, t.cited_chat_ids) then return out, false end
-		t.draft, t.based_on_revision = tostring(event.draft or ""), (request.revision :: number)
 	elseif ty == "clustered" then
 		local request = model.cluster_request
 		if not request or event.gen ~= request.gen or event.gen ~= model.cluster_gen then return out, false end
@@ -1776,69 +1140,10 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 			if not clustered_ok(result) then
 				model.flash = tostring(type(result) == "table" and result.reason or "主题聚类结果已过期，未应用")
 			else
-				-- A recovered pending batch is new work even when the old snapshot
-				-- deliberately did not replay its already-finished analysis queue.
-				model.queue_enabled = true
 				topic.apply_rules(model)
 				reconcile_blocked(model)
 				reselect(model, nil)
 				emit(out, { type = "save-now" })
-			end
-		end
-	elseif ty == "conversed" then
-		local req = model.chat_request
-		if not req or req.id ~= event.id or req.gen ~= event.gen or not m then return out, false end
-		if req.context_epoch ~= nil and req.context_epoch ~= m.context_epoch then
-			model.chat_request, model.talking = nil, nil
-			model.flash = "议题已变化，本轮回答已丢弃"
-			return out, true
-		end
-		model.chat_request, model.talking = nil, nil
-		local current = req.revision == m.revision
-		-- Only a turn still about the current inputs may extend the session.
-		if current then m.analysis.session = event.session or m.analysis.session end
-		if event.error then table.insert(m.talk, { text = "（失败）" .. event.error }); model.flash = "AI 回答失败"
-		else
-			table.insert(m.talk, { text = event.reply or "" })
-			model.flash = if current then "AI 已回答" else "消息或任务已变化，本轮回答未覆盖当前内容"
-			local change = event.change or {}
-			local accepted = current
-			if not current then
-				-- A stale reply stays visible but changes nothing.
-			elseif change.kind or (change :: any).target_id or change.task or change.workspace ~= nil then
-				local a = m.analysis
-				if not a.judgment then a.phase, a.judgment = "done", status.manual_judgment() end
-				local j = a.judgment :: types.Judgment
-				j.kind = change.kind or j.kind
-				-- A chat turn never carries outbound text. It may only ask for a
-				-- fresh isolated draft for one target.
-				if (change :: any).target_id then
-					local t = target_by_id(m, (change :: any).target_id)
-					if t and t.status == nil then
-						t.draft, t.based_on_revision = "", nil
-						local key = draft_key(m.id, t.target_id)
-						model.drafting[key] = nil
-						local gen = next_gen(model)
-						model.drafting[key] = { gen = gen, revision = m.revision, epoch = m.context_epoch,
-							topic_id = m.id, cited = t.cited_chat_ids }
-						emit(out, { type = "draft", id = m.id, topic = m, gen = gen, revision = m.revision,
-							target_id = t.target_id, extras = extras(model, m) })
-					end
-				end
-				if change.task then j.task.prompt, m.edits.task, j.risk = change.task, nil, change.risk or "" end
-				if change.workspace ~= nil then
-					j.task.workspace, m.edits.workspace, (m :: any).task_workspace_unconfirmed = change.workspace, nil, nil
-				end
-				m.revision += 1
-				m.context, m.preparing, m.preparation, m.auto_task = nil, nil, nil, nil
-				request_context(model, m, out)
-				if model.selected == m.id then model.draft_cursor = text.len(field_text(model, m)) end
-				model.flash = "AI 已更新判断"; reselect(model, nil)
-			end
-			if accepted then
-				workbench_event(model, m, "workbench_chat", { user_said = req.said, decision_before = req.decision_before,
-					result = { reply = event.reply or "", decision = decision(m), draft = "",
-						task = status.task_text(m), risk = if m.analysis.judgment then m.analysis.judgment.risk else "" } }, out, event.run and event.run.cwd)
 			end
 		end
 	elseif ty == "context-prepared" and m then
@@ -1900,12 +1205,9 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 			end
 		end
 		reselect(model, nil)
-	elseif ty == "spoken" and m then
-		local t = target_by_id(m, event.target_id)
-		if t and t.status == "handoff" and m.revision == event.revision
-			and type(event.text) == "string" and event.text ~= t.spoken then
-			t.spoken, model.flash = event.text, "检测到可能的回复，请确认：" .. event.text
-		end
+	elseif ty == "spoken" then
+		-- Retired reply tracking: a late old callback never mutates a target.
+		return out, false
 	elseif ty == "bot-event" then
 		if not bot_event(model, event.event, out) then return out, false end
 	elseif ty == "bot-message" then bot_message(model, event, out)
@@ -1917,16 +1219,14 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 	elseif ty == "continue" or ty == "wake" then
 		-- The effect runner woke a queue waiting on cached data or a deadline.
 	else return out, false end
-	if editing and (model.mode ~= "draft" or model.selected ~= editing.id) then
-		local refreshed = topic.find(model, editing.id)
-		if refreshed then request_context(model, refreshed, out) end
-	end
 	advance(model, out)
 	emit(out, { type = "save" })
 	return out, true
 end
 
 -- Render data, computed from one model snapshot. No storage reads in the UI.
+-- `queue` is the observed feed: every non-hidden topic in newest-first order,
+-- independent of any stored stage name. Progress is the only current summary.
 function update.facts(model: Model): any
 	local counts = views.counts(model.topics, model.cfg.settings.bot_profile)
 	local defs, running = {}, 0
@@ -1934,18 +1234,26 @@ function update.facts(model: Model): any
 		table.insert(defs, { id = v.id, label = if v.id == "bot" then views.bot_label(model.cfg.bot_name) else v.label, count = counts[v.id] })
 	end
 	local filters = {}
-	for _, f in (views :: any).FILTERS or {} do
-		local sel = selection(model)
-		sel.filter, sel.person = f.id, nil
-		table.insert(filters, { id = f.id, label = f.label, count = #views.visible(model.topics, sel) })
+	for _, f in views.FILTERS do
+		table.insert(filters, {
+			id = f.id, label = f.label,
+			count = #views.visible(model.topics, { view = "observed", filter = f.id, bot_profile = model.cfg.settings.bot_profile }),
+		})
 	end
-	for _, m in model.topics do if m.analysis.phase == "running" then running += 1 end end
+	for _, t in model.topics do if t.analysis.phase == "running" then running += 1 end end
 	local m = current(model)
 	local dialog = topic.find(model, model.dialog)
 	if dialog and model.view == "bot" and not views.shows(selection(model), dialog) then dialog = nil end
-	return { running = running, views = defs, filters = filters, queue = queue(model), has_more = update.has_more(model),
-		item = m, dialog_item = dialog, target = selected_target(model, m),
-		draft = if m then field_text(model, m) else "", reply_draft = if m then field_text(model, m) else "" }
+	local progress = if m then views.progress(m) else {}
+	local current_progress = if m then views.current_progress(m) else nil
+	return {
+		running = running, views = defs, filters = filters,
+		queue = views.observed(model.topics, model.filter),
+		has_more = update.has_more(model),
+		item = m, dialog_item = dialog,
+		progress = progress, current_progress = current_progress,
+		progress_sources = if m and current_progress then views.progress_sources(m, current_progress) else {},
+	}
 end
 
 return update

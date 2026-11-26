@@ -3,10 +3,8 @@
 const ALLOWED = {
 	vision: [],
 	relevance: ['eval', 'read'],
-	// Topic clustering and per-target drafting see only the prompt text; the
-	// empty allowlist must survive registry refreshes, not just startup.
+	// Observation reads only its input, even after a registry refresh.
 	cluster: [],
-	draft: [],
 };
 
 export function install(api, purpose, systemPrompt) {

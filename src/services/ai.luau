@@ -1,5 +1,5 @@
--- What the workbench asks AI about a Topic: judge it, talk about it, draft one
--- outbound reply per target, and prepare how much chat context a task needs.
+-- Workspace analysis and task preparation for explicit bot commands only.
+-- Ordinary changes in observed topics are summarized by the isolated Topicizer.
 -- Prompts come from prompts/. The AI never advances a watermark; it returns the
 -- frozen request snapshot and state commits it only when still current.
 local tern = require("tern")
@@ -12,7 +12,6 @@ local vision = require("./vision")
 local stage = require("./stage")
 
 export type Extras = { me: string?, others: { any }?, agenda: any }
-export type Current = { decision: string, draft: string, task: string, workspace: string, targets: { any }? }
 
 -- What one analyze call actually read, so state can accept or discard it whole.
 export type Request = {
@@ -23,13 +22,8 @@ export type Request = {
 	watermarks: { [string]: string },
 }
 
--- What one draft call froze: target, revision and the only chats it may cite.
-export type DraftRequest = { target_id: string, revision: number, cited_chat_ids: { string } }
-
 type Notice = (string?) -> ()
 type AnalyzeDone = (judgment_full: any?, session: string?, cost: number, err: string?, run: omp.Run?, request: Request?) -> ()
-type ChatDone = (string?, judgment.Change?, string?, number, string?, omp.Run?) -> ()
-type DraftDone = (string?, number, string?, omp.Run?, DraftRequest?) -> ()
 
 local ai = {}
 
@@ -62,17 +56,13 @@ local function head(topic: any): any
 	}
 end
 
--- Everything the user's own analysis may read: the topic, related history and
--- the per-chat evidence. Cross-chat summary is allowed here because only the
--- user reads it; outbound bodies come from ai.draft's isolated calls.
+-- Only this explicit command's evidence enters its business Workspace.
 local function context(topic: any, extras: Extras, evidence: { any }): string
 	return encode({
 		self = identity(extras),
 		topic = head(topic),
 		evidence = if #evidence > 0 then evidence else tern.json.array(),
 		user_instruction = topic.instruction,
-		other_pending_messages = extras.others,
-		today_agenda = extras.agenda or prompts.render("analysis", "no_agenda"),
 		now = os.date("%Y-%m-%d %H:%M"),
 	})
 end
@@ -144,50 +134,6 @@ function ai.analyze(topic: any, extras: Extras, images: { string }, notice: Noti
 			local parsed, parse_error = judgment.parse(output)
 			done(parsed, session, cost, parse_error, run, request)
 		end)
-end
-
--- One turn about a topic, in its analysis session when it has one. The service
--- returns a patch; the caller applies it only if this request is still current.
-function ai.converse(topic: any, extras: Extras, current: Current, said: string, notice: Notice, done: ChatDone)
-	local session = topic.analysis and topic.analysis.session
-	local none = prompts.render("chat", "none")
-	local targets = current.targets
-	if not targets then
-		targets = {}
-		for _, target in topic.reply_targets or {} do
-			table.insert(targets, {
-				target_id = target.target_id, chat_id = target.chat_id,
-				chat_name = target.chat_name or target.chat_id, reply_to_id = target.reply_to_id,
-				status = target.status, draft = target.draft,
-			})
-		end
-	end
-	local prompt = prompts.render("chat", "turn", {
-		said = said,
-		decision = current.decision,
-		task = if current.task ~= "" then current.task else none,
-		workspace = encode(current.workspace),
-		targets = encode(if #targets > 0 then targets else tern.json.array()),
-		context = prompts.render("chat", "context", {
-			context = if session then encode({ self = identity(extras) })
-				else context(topic, extras, (context_plan.evidence(topic))),
-		}),
-		format = prompts.render("chat", "format"),
-	})
-	omp.turn({ prompt = prompt, purpose = "chat", resume = session }, notice, function(value, next_session, cost, err, run)
-		if err then
-			done(nil, nil, next_session, cost, err, run)
-			return
-		end
-		local output = omp.json_in(value or "")
-		if not output then
-			-- Plain words are still an answer; the judgment just stays as it is.
-			done(value, {}, next_session, cost, nil, run)
-			return
-		end
-		local reply, change, parse_error = judgment.change(output)
-		done(reply, change, next_session, cost, parse_error, run)
-	end)
 end
 
 local function latest_message(topic: any): any?
@@ -350,77 +296,6 @@ function ai.prepare_task(topic: any, task: string?, notice: Notice, done: (strin
 		-- No task-selected pictures: typed questions through the judge role.
 		judge_needs(evidence_array, finish)
 	end
-end
-
--- One isolated draft per reply target. The call sees the target chat's own
--- bucket plus the chats the user explicitly selected for that target; it never
--- sees other buckets, the topic summary, related history, sessions or drafts.
-function ai.draft(topic: any, target_id: string, _extras: Extras, notice: Notice, done: DraftDone): string?
-	local target = nil
-	for _, candidate in topic.reply_targets or {} do
-		if candidate.target_id == target_id then target = candidate end
-	end
-	if not target then
-		done(nil, 0, "回复目标不存在或已移除。", nil, nil)
-		return nil
-	end
-	if target.status ~= nil then
-		done(nil, 0, "该回复目标已处理，不再改写草稿。", nil, nil)
-		return nil
-	end
-	local chat_id = tostring(target.chat_id or "")
-	local bucket = topic.buckets and topic.buckets[chat_id]
-	if not bucket then
-		done(nil, 0, "回复目标所属会话已不在议题中。", nil, nil)
-		return nil
-	end
-	local scope = context_plan.draft_scope(topic, target)
-	local allowed_list = scope.chat_ids
-	local revision = topic.revision or 0
-	local evidence = scope.evidence
-	local target_message = nil
-	for _, message in bucket.messages or {} do
-		if type(message) == "table" and message.id == target.reply_to_id then target_message = message end
-	end
-	if not target_message then
-		done(nil, 0, "目标消息不在议题证据中，请刷新后重试。", nil, nil)
-		return nil
-	end
-	local input = {
-		target = {
-			target_id = target.target_id,
-			chat_id = chat_id,
-			chat_name = tostring(bucket.chat_name or chat_id),
-			reply_to_id = target.reply_to_id,
-			link = target.link,
-			revision = revision,
-		},
-		target_message = {
-			message_id = target_message.id,
-			sender = tostring(target_message.sender or ""),
-			time = tostring(target_message.time or ""),
-			content = markup.clean(tostring(target_message.content or "")),
-			mine = target_message.mine == true,
-		},
-		evidence = evidence,
-		now = os.date("%Y-%m-%d %H:%M"),
-	}
-	local request: DraftRequest = { target_id = target.target_id, revision = revision, cited_chat_ids = scope.cited_chat_ids }
-	local frozen: judgment.DraftRequest = {
-		target_id = target.target_id, chat_id = chat_id, revision = revision, allowed_chat_ids = allowed_list,
-	}
-	local prompt = prompts.render("draft", "turn", { input = encode(input) })
-	return omp.turn({ prompt = prompt, purpose = "draft", ephemeral = true }, notice,
-		function(value, _session, cost, err, run)
-			if err then done(nil, cost, err, run, request); return end
-			local output = omp.json_in(value or "")
-			if not output then
-				done(nil, cost, "AI 返回的草稿格式不对：" .. string.sub(value or "", 1, 200), run, request)
-				return
-			end
-			local body, parse_error = judgment.draft(output, frozen)
-			done(body, cost, parse_error, run, request)
-		end)
 end
 
 return ai

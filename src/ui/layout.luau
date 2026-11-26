@@ -1,43 +1,32 @@
+-- Workbench chrome for an observation surface: a heading, refresh/settings,
+-- notices, phone pagination and the key hints. No stage tabs, no triage state
+-- and no action buttons beyond refreshing, settings and pagination.
 local p = require("./primitives")
-local status = require("../core/status")
 local keymap = require("../shared/keymap")
-local views = require("../core/views")
 local ui, t, line = p.ui, p.t, p.line
 
 local layout = {}
 
-local function nav_strip(model: any, facts: any, compact: boolean): any
-	local tabs = {}
-	for _, def in facts.views do
-		if def.id == "pending" or def.id == "doing" or def.id == "later" or def.id == "done" or def.id == "fyi" or def.id == "bot" then
-			local current = model.page == nil and (def.id == "bot" or not model.person) and model.view == def.id
-			table.insert(tabs, ui.button(def.label .. " " .. tostring(def.count), {
-				key = def.id, role = if current then "fl.nav.current" else "fl.nav", variant = "quiet", on = current,
-				actions = { click = "view=" .. def.id },
-			}))
-		end
+local function heading(model: any, facts: any): any
+	if model.page == "settings" then
+		return line({ t("设置", "strong") }, { key = "title", role = "fl.header.title" })
 	end
-	-- A phone keeps the tabs on one line and scrolls them sideways.
-	return ui.node("row", { key = "tabs", role = if compact then "fl.tabs.scroll" else "fl.tabs", gap = "none", wrap = not compact }, tabs)
+	local count = #(facts.queue or {})
+	local spans: { any } = { t("最新议题", "strong") }
+	if count > 0 then table.insert(spans, t(" · " .. tostring(count) .. " 个", "muted")) end
+	if (facts.running or 0) > 0 then table.insert(spans, t(" · AI 研判中 " .. tostring(facts.running), "muted")) end
+	return line(spans, { key = "title", role = "fl.header.title" })
 end
 
-local function actions(model: any, facts: any, compact: boolean): any
-	local nodes: { any } = {}
-	if facts.running > 0 then
-		table.insert(nodes, line({ t("● 分析中 " .. tostring(facts.running), "info") }))
-		table.insert(nodes, ui.button("全部停止", { key = "stop-all", size = "sm", variant = "quiet",
-			title = "停止所有正在进行的初判，并暂停自动分析", actions = { click = "stop-all" } }))
-	elseif not compact then
-		-- On a phone the paused state lives in settings; the row has room for the buttons only.
-		table.insert(nodes, line({ t(if model.cfg.settings.agent_enabled then "分析空闲" else "自动分析已暂停", "muted") }))
-	end
-	table.insert(nodes, ui.button(if model.loading then "刷新中…" else "刷新", {
-		key = "refresh", size = "sm", actions = { click = "refresh" }, busy = model.loading, disabled = model.loading,
-	}))
-	table.insert(nodes, ui.button(if model.page ~= "settings" then "设置" elseif compact then "返回" else "返回工作台", {
-		key = "settings", size = "sm", actions = { click = "settings" },
-	}))
-	return ui.node("row", { key = "actions", role = "fl.header.actions", gap = "sm", wrap = not compact }, nodes)
+local function actions(model: any, compact: boolean): any
+	return ui.node("row", { key = "actions", role = "fl.header.actions", gap = "sm", wrap = not compact }, {
+		ui.button(if model.loading then "刷新中…" else "刷新", {
+			key = "refresh", size = "sm", actions = { click = "refresh" }, busy = model.loading, disabled = model.loading,
+		}),
+		ui.button(if model.page ~= "settings" then "设置" elseif compact then "返回" else "返回议题", {
+			key = "settings", size = "sm", actions = { click = "settings" },
+		}),
+	})
 end
 
 local function notices(model: any, lines: { any })
@@ -53,49 +42,36 @@ local function notices(model: any, lines: { any })
 	if model.bot_problem then
 		table.insert(lines, line({ t("机器人状态 ", "warning strong"), model.bot_problem }, { key = "bot-problem", role = "fl.notice" }))
 	end
-	if model.bot_code and not model.cfg.bot_owner then
-		table.insert(lines, line({ t("绑定机器人：", "strong"), "在飞书里私聊 " .. views.bot_label(model.cfg.bot_name) .. " 发送「绑定 " .. model.bot_code .. "」，之后只有你在群里 " .. views.bot_label(model.cfg.bot_name) .. " 才会立即处理。" },
-			{ key = "bot-bind", role = "fl.notice" }))
-	end
 end
 
--- `compact` (a phone) puts the tabs on their own scrolling line and the buttons
--- on a toolbar line after `lead`, the queue's source filters when it is shown.
+-- `compact` (a phone) puts the filters on their own toolbar line under the
+-- heading. Everything else keeps one header line.
 function layout.header(model: any, facts: any, compact: boolean, lead: any?): any
-	local lines: { any }
+	local lines: { any } = {}
 	if compact then
-		local tools: { any } = if lead then { lead } else {}
-		table.insert(tools, actions(model, facts, true))
-		lines = {
-			ui.node("row", { key = "bar", role = "fl.bar.compact", gap = "none" }, { nav_strip(model, facts, true) }),
-			ui.node("row", { key = "tools", role = "fl.toolbar", justify = "between", gap = "sm" }, tools),
-		}
+		table.insert(lines, ui.node("row", { key = "bar", role = "fl.bar.compact", justify = "between", gap = "sm" },
+			{ heading(model, facts), actions(model, true) }))
+		if lead then
+			table.insert(lines, ui.node("row", { key = "tools", role = "fl.toolbar", gap = "sm" }, { lead }))
+		end
 	else
-		lines = {
-			ui.node("row", { key = "bar", role = "fl.bar", justify = "between", gap = "md", wrap = true }, {
-				nav_strip(model, facts, false),
-				actions(model, facts, false),
-			}),
-		}
+		table.insert(lines, ui.node("row", { key = "bar", role = "fl.bar", justify = "between", gap = "md", wrap = true },
+			{ heading(model, facts), actions(model, false) }))
 	end
 	notices(model, lines)
 	return ui.node("col", { key = "head", gap = "none" }, lines)
 end
 
--- A phone's message page: back to the queue, where this message sits in it, and
+-- A phone's message page: back to the list, where this topic sits in it, and
 -- the neighbours, since there is no list beside it to tap.
 function layout.reader(model: any, facts: any): any
 	local at, total = 0, #facts.queue
 	for i, item in facts.queue do
-		if item.id == model.selected then
-			at = i
-		end
+		if item.id == model.selected then at = i end
 	end
-	local label = "队列"
-	for _, def in facts.views do
-		if def.id == model.view then
-			label = def.label
-		end
+	local label = "议题"
+	for _, def in facts.filters or {} do
+		if def.id == (model.filter or "all") then label = def.label end
 	end
 	local lines: { any } = {
 		ui.node("row", { key = "bar", role = "fl.bar.reader", justify = "between", gap = "sm" }, {
@@ -112,17 +88,14 @@ function layout.reader(model: any, facts: any): any
 end
 
 -- `density`: "wide", "narrow" (short key hints) or "compact" (a phone: no key
--- hints at all, and no dock when there is nothing to report).
-function layout.dock(model: any, facts: any, density: string): any?
+-- hints at all).
+function layout.dock(model: any, _facts: any, density: string): any?
 	local activity: { any } = {}
-	local latest = model.log[1]
 	if model.flash then
 		table.insert(activity, line(model.flash, { key = "flash", role = "fl.activity" }))
-	elseif latest then
-		table.insert(activity, line({ t(latest.t .. " ", "muted"), latest.text }, { key = "latest", role = "fl.activity" }))
-	end
-	if model.undo then
-		table.insert(activity, ui.button("撤销", { key = "undo", size = "sm", variant = "quiet", keys = { "u" }, actions = { click = "undo" } }))
+	elseif model.last_refresh then
+		table.insert(activity, line({ t("上次刷新 " .. os.date("%H:%M", model.last_refresh), "muted") },
+			{ key = "refreshed", role = "fl.activity" }))
 	end
 	if density == "compact" then
 		return if #activity > 0 then ui.node("row", { role = "fl.dock.compact", gap = "sm" }, {
@@ -130,8 +103,7 @@ function layout.dock(model: any, facts: any, density: string): any?
 		}) else nil
 	end
 	local hints = {}
-	local adjustable = facts.item ~= nil and status.can_adjust(facts.item)
-	for _, hint in keymap.hints(model.page, adjustable, density == "narrow", model.view) do
+	for _, hint in keymap.hints(model.page, density == "narrow") do
 		local k, label = string.match(hint, "^(%S+) (.+)$")
 		table.insert(hints, t(k :: string, "strong"))
 		table.insert(hints, t(" " .. (label :: string) .. "   ", "muted"))

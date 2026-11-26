@@ -361,4 +361,235 @@ t.test("prune keeps receipts through the lookback and drops older ones", functio
 	t.eq(m.noise_receipts.old, nil)
 end)
 
+t.test("create and same-batch attaches record ordered evidence-backed progress", function()
+	local m = model()
+	local first = add_pending(m, "p1", { chat = "oc_a", content = "修复已合入", time = "2026-11-25 09:10:00" })
+	local second = add_pending(m, "p2", { chat = "oc_b", content = "灰度已重启，正在观察错误率", time = "2026-11-25 09:40:00" })
+	local third = add_pending(m, "p3", { chat = "oc_a", content = "错误率回落到 0.1%", time = "2026-11-25 09:30:00" })
+	local result = cluster.apply(m, request(m), {
+		{ cluster_id = first, action = "create", temp_id = "new_1", title = "线上灰度异常",
+			progress = { summary = "修复已合入", evidence = { { chat_id = "oc_a", message_id = "p1" } } } },
+		{ cluster_id = second, action = "attach", temp_id = "new_1",
+			progress = { summary = "灰度已重启，正在观察错误率", evidence = { { chat_id = "oc_b", message_id = "p2" } } } },
+		{ cluster_id = third, action = "attach", temp_id = "new_1",
+			progress = { summary = "错误率回落到 0.1%", evidence = { { chat_id = "oc_a", message_id = "p3" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(result.ok, true)
+	local made = m.topics[1]
+	assert(made.progress)
+	t.eq(#made.progress, 3)
+	-- Source order, not route order: 09:10, 09:30, 09:40.
+	t.eq(made.progress[1].summary, "修复已合入")
+	t.eq(made.progress[1].at, "2026-11-25 09:10:00")
+	t.eq(made.progress[2].summary, "错误率回落到 0.1%")
+	t.eq(made.progress[3].summary, "灰度已重启，正在观察错误率")
+	t.eq(made.progress[3].at, "2026-11-25 09:40:00")
+	-- Times are source times, never the model/process clock.
+	t.eq(made.progress[3].at, "2026-11-25 09:40:00")
+	assert(made.progress[3].at ~= os.date("%Y-%m-%d %H:%M:%S", NOW))
+	t.eq(made.progress[3].evidence[1].chat_id, "oc_b")
+	t.eq(made.progress[3].evidence[1].message_id, "p2")
+end)
+
+t.test("progress appends only: replays, late evidence and unchanged leave history intact", function()
+	local m = model()
+	local target = new_topic(m, "Active", "oc_team", { topic_message("a1") })
+	local first = add_pending(m, "p1", { time = "2026-11-25 09:00:00" })
+	local snapshot = { [target.id] = { context_epoch = target.context_epoch, disposition = target.disposition } }
+	local applied = cluster.apply(m, request(m, { first }, snapshot), {
+		{ cluster_id = first, action = "attach", topic_id = target.id,
+			progress = { summary = "已复现", evidence = { { chat_id = "oc_team", message_id = "p1" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(applied.ok, true)
+	assert(target.progress)
+	t.eq(#target.progress, 1)
+	local original = target.progress[1].summary
+
+	-- Late evidence on an older source time cannot rewrite the current state.
+	local late = add_pending(m, "p0", { time = "2026-11-25 08:00:00" })
+	local late_result = cluster.apply(m, request(m, { late }, snapshot), {
+		{ cluster_id = late, action = "attach", topic_id = target.id,
+			progress = { summary = "更早的复现记录", evidence = { { chat_id = "oc_team", message_id = "p0" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(late_result.ok, true)
+	t.eq(#target.progress, 1)
+	t.eq(target.progress[1].summary, original)
+	assert(table.find(target.buckets["oc_team"].message_ids, "p0") ~= nil)
+
+	-- Explicit unchanged and a legacy omission both mean no new entry.
+	local quiet = add_pending(m, "p2", { time = "2026-11-25 09:20:00" })
+	t.eq(cluster.apply(m, request(m, { quiet }, snapshot), {
+		{ cluster_id = quiet, action = "attach", topic_id = target.id, progress = "unchanged" },
+	}, { cfg = m.cfg, now = NOW }).ok, true)
+	t.eq(#target.progress, 1)
+	local older = add_pending(m, "p3", { time = "2026-11-25 09:30:00" })
+	t.eq(cluster.apply(m, request(m, { older }, snapshot), {
+		{ cluster_id = older, action = "attach", topic_id = target.id },
+	}, { cfg = m.cfg, now = NOW }).ok, true)
+	t.eq(#target.progress, 1)
+
+	-- A later contradictory statement is appended; the earlier entry is unchanged.
+	local changed = add_pending(m, "p4", { time = "2026-11-25 09:50:00" })
+	t.eq(cluster.apply(m, request(m, { changed }, snapshot), {
+		{ cluster_id = changed, action = "attach", topic_id = target.id,
+			progress = { summary = "错误率再次上升，已回滚", evidence = { { chat_id = "oc_team", message_id = "p4" } } } },
+	}, { cfg = m.cfg, now = NOW }).ok, true)
+	t.eq(#target.progress, 2)
+	t.eq(target.progress[1].summary, original)
+	t.eq(target.progress[2].summary, "错误率再次上升，已回滚")
+end)
+
+t.test("invalid progress rejects the whole batch without consuming evidence", function()
+	local m = model()
+	local target = new_topic(m, "Active", "oc_team", { topic_message("a1") })
+	local cluster_id = add_pending(m, "p1", { time = "2026-11-25 09:00:00" })
+	local other = add_pending(m, "q1", { chat = "oc_b", time = "2026-11-25 09:01:00" })
+	local snapshot = { [target.id] = { context_epoch = target.context_epoch, disposition = target.disposition } }
+	local function attempt(progress: any, action: any?): any
+		return cluster.apply(m, request(m, { cluster_id, other }, snapshot), {
+			{ cluster_id = cluster_id, action = action or "attach", topic_id = target.id, progress = progress },
+			{ cluster_id = other, action = "noise", progress = "unchanged" },
+		}, { cfg = m.cfg, now = NOW })
+	end
+	local cases: { any } = {
+		{ summary = "编造", evidence = { { chat_id = "oc_team", message_id = "missing" } } },
+		{ summary = "跨会话", evidence = { { chat_id = "oc_team", message_id = "q1" } } },
+		{ summary = "错误会话", evidence = { { chat_id = "oc_team", message_id = "p1" }, { chat_id = "oc_b", message_id = "q1" } } },
+		{ summary = "", evidence = { { chat_id = "oc_team", message_id = "p1" } } },
+		{ summary = string.rep("字", 121), evidence = { { chat_id = "oc_team", message_id = "p1" } } },
+		{ summary = "无证据", evidence = {} },
+	}
+	for _, progress in cases do
+		local result = attempt(progress)
+		t.eq(result.ok, false)
+		t.eq(target.progress, nil)
+		assert(m.pending_clusters[cluster_id] ~= nil)
+		assert(table.find(target.buckets["oc_team"].message_ids, "p1") == nil)
+	end
+	t.eq(attempt({ summary = "忽略路由不能记录", evidence = {} }, "noise").ok, false)
+
+	-- A real model call must answer explicitly; a legacy request (no dispatch
+	-- record) may still omit progress.
+	local strict = request(m, { cluster_id }, snapshot)
+	strict.presented_mode = "full"
+	local silent = cluster.apply(m, strict, {
+		{ cluster_id = cluster_id, action = "attach", topic_id = target.id },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(silent.ok, false)
+	assert(m.pending_clusters[cluster_id] ~= nil)
+end)
+
+t.test("progress can only cite messages actually shown to the model", function()
+	local m = model()
+	for index = 1, 40 do
+		add_pending(m, "p" .. tostring(index), {
+			chat = "oc_team", root_id = "root", time = "2026-11-25 09:" .. string.format("%02d", index),
+		})
+	end
+	local req = request(m)
+	req.presented_mode = "full"
+	local unit = req.units[1]
+	assert(unit and #unit.messages == 40)
+	-- The prompt shows the first message and the last 31; p5 is in the unit but
+	-- was not shown, so it must not become progress evidence.
+	local hidden = cluster.apply(m, req, {
+		{ cluster_id = unit.cluster_id, action = "create", temp_id = "new_1", title = "大批次",
+			progress = { summary = "隐藏证据", evidence = { { chat_id = "oc_team", message_id = "p5" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(hidden.ok, false)
+
+	local shown = cluster.apply(m, req, {
+		{ cluster_id = unit.cluster_id, action = "create", temp_id = "new_1", title = "大批次",
+			progress = { summary = "末尾证据", evidence = { { chat_id = "oc_team", message_id = "p40" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(shown.ok, true)
+	t.eq(m.topics[1].progress[1].evidence[1].message_id, "p40")
+end)
+
+t.test("deleted and non-presented evidence cannot become progress", function()
+	local m = model()
+	local cluster_id = add_pending(m, "p1", { chat = "oc_team", time = "2026-11-25 09:00:00" })
+	local req = request(m)
+	m.pending_clusters[cluster_id].messages[1].deleted = true
+	local result = cluster.apply(m, req, {
+		{ cluster_id = cluster_id, action = "create", temp_id = "new_1", title = "已删除",
+			progress = { summary = "已删除", evidence = { { chat_id = "oc_team", message_id = "p1" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(result.ok, false)
+end)
+
+t.test("local deterministic topics never fabricate progress from summary_seed", function()
+	local m = model()
+	m.cfg.rules["oc_manual"] = { mode = "manual", name = "手工" }
+	add_pending(m, "p1", { chat = "oc_manual", content = "手工发布问题", time = "2026-11-25 09:00:00" })
+	local plan = cluster.next(m, m.cfg)
+	assert(plan)
+	t.eq(plan.local_routes[1].action, "create")
+	t.eq(plan.local_routes[1].progress, nil)
+	t.eq(cluster.apply(m, plan.local_request, plan.local_routes, { mode = "local", cfg = m.cfg, now = NOW }).ok, true)
+	t.eq(m.topics[1].progress, nil)
+end)
+
+t.test("candidate cards expose the current progress trail", function()
+	local m = model()
+	local target = new_topic(m, "Active", "oc_team", { topic_message("seed-Active") })
+	target.progress = {
+		{ summary = "旧状态", at = "2026-11-20 09:00:00", evidence = { { chat_id = "oc_team", message_id = "seed-Active" } } },
+		{ summary = "当前状态", at = "2026-11-21 09:00:00", evidence = { { chat_id = "oc_team", message_id = "seed-Active" } } },
+	}
+	local recalled = cluster.recall(m, {}, m.cfg)
+	local card = recalled.active[1]
+	assert(card)
+	t.eq(#card.progress, 2)
+	t.eq(card.progress[2].summary, "当前状态")
+	t.eq(card.progress[2].evidence[1].message_id, "seed-Active")
+end)
+
+t.test("a pinned route stays deterministic but non-manual evidence is still observed", function()
+	local m = model()
+	local pinned = new_topic(m, "Pinned", "oc_team", { topic_message("a1") })
+	m.split_constraints.thread_route_overrides["oc_team:root-x"] = pinned.id
+	local cluster_id = add_pending(m, "p1", { chat = "oc_team", root_id = "root-x", time = "2026-11-25 09:00:00" })
+	local plan = cluster.next(m, m.cfg)
+	assert(plan and plan.batch)
+	t.eq(plan.local_routes[1], nil)
+	t.eq(plan.batch.forced[cluster_id], pinned.id)
+	t.eq(plan.batch.snapshot[pinned.id].context_epoch, pinned.context_epoch)
+	local observed = cluster.apply(m, plan.batch, {
+		{ cluster_id = cluster_id, action = "attach", topic_id = pinned.id,
+			progress = { summary = "灰度继续观察", evidence = { { chat_id = "oc_team", message_id = "p1" } } } },
+	}, { cfg = m.cfg, now = NOW })
+	t.eq(observed.ok, true)
+	assert(table.find(pinned.buckets["oc_team"].message_ids, "p1") ~= nil)
+	t.eq(pinned.progress[1].summary, "灰度继续观察")
+
+	-- Manual-only chats stay local and evidence-only.
+	local manual = model()
+	manual.cfg.rules["oc_manual"] = { mode = "manual", name = "手工" }
+	local manual_topic = new_topic(manual, "Manual", "oc_manual", { topic_message("m1") })
+	manual.split_constraints.thread_route_overrides["oc_manual:root-m"] = manual_topic.id
+	add_pending(manual, "m2", { chat = "oc_manual", root_id = "root-m" })
+	local manual_plan = cluster.next(manual, manual.cfg)
+	assert(manual_plan)
+	t.eq(#manual_plan.local_routes, 1)
+	t.eq(manual_plan.batch, nil)
+end)
+
+t.test("parse_routes requires an explicit progress answer from the model", function()
+	local ok, err = cluster.parse_routes({ routes = {
+		{ cluster_id = "c1", action = "noise" },
+	} })
+	t.eq(ok, nil)
+	assert(string.find(tostring(err), "进展", 1, true) ~= nil)
+	local with_unchanged = cluster.parse_routes({ routes = {
+		{ cluster_id = "c1", action = "noise", progress = "unchanged" },
+	} })
+	assert(with_unchanged)
+	local with_change = cluster.parse_routes({ routes = {
+		{ cluster_id = "c1", action = "attach", topic_id = "t1",
+			progress = { summary = "已确认", evidence = { { chat_id = "c", message_id = "m" } } } },
+	} })
+	assert(with_change)
+end)
+
 t.done()

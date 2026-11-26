@@ -1,5 +1,5 @@
--- UI event decoding only: stable control paths become domain intents. Character
--- editing and state transitions belong to core/update, never to DOM callbacks.
+-- UI event decoding only: stable control paths become domain intents. Editing
+-- and state transitions belong to core/update, never to DOM callbacks.
 local ids = require("./ids")
 local schema = require("../shared/schema")
 local views = require("../core/views")
@@ -7,19 +7,18 @@ local keymap = require("../shared/keymap")
 
 local input = {}
 
--- Keep the filter cycle working even while core/views is being replaced.
-local FALLBACK_FILTERS = { "all", "mine", "ambient", "cross" }
-
-local function filter_ids(): { any }
-	local list = views.FILTERS
-	if list and #list > 0 then return list end
-	local ids = {}
-	for _, id in FALLBACK_FILTERS do table.insert(ids, { id = id }) end
-	return ids
-end
+-- Actions the observation surface may emit. Everything else (reply, task,
+-- archive, mute, split, merge, triage, command) has neither rendering nor a key.
+local VISIBLE_ACTIONS: { [string]: boolean } = {
+	refresh = true, ["load-more"] = true, settings = true, filter = true,
+	["thread-view"] = true, ["open-chat"] = true, ["open-evidence"] = true,
+	related = true, ["open-thread"] = true, ["close-thread"] = true, back = true,
+	-- Settings page controls (choice chips and legacy conversation-rule removal).
+	set = true, ["rule-del"] = true,
+}
 
 local function cycle_filter(model: any): string?
-	local list = filter_ids()
+	local list = views.FILTERS
 	local at = 1
 	for i, def in list do
 		if def.id == (model.filter or "all") then at = i end
@@ -27,28 +26,34 @@ local function cycle_filter(model: any): string?
 	return list[at % #list + 1].id
 end
 
+-- The overlay is modal, but evidence links and the evidence view switch stay
+-- usable inside it. Everything that could change a topic is blocked.
+local DIALOG_ACTIONS: { [string]: boolean } = {
+	["close-thread"] = true, ["open-chat"] = true, ["open-evidence"] = true,
+	["thread-view"] = true, related = true,
+}
+
 function input.event(model: any, ev: any): any
 	if model.dialog then
-		return if ev.ev == "action" and ev.act == "close-thread" then { type = "action", name = "close-thread" } else nil
+		if ev.ev == "action" and DIALOG_ACTIONS[ev.act] then
+			return { type = "action", name = ev.act, value = ev.value }
+		end
+		return nil
 	end
 	if ev.ev == "action" and type(ev.act) == "string" then
 		if ev.act == "move" then return { type = "move", direction = if ev.value == "-1" then -1 else 1 } end
-		return { type = "action", name = ev.act, value = ev.value }
+		if VISIBLE_ACTIONS[ev.act] then return { type = "action", name = ev.act, value = ev.value } end
+		return nil
 	elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 		if string.sub(ev.item, 1, #ids.QUEUE_PREFIX) ~= ids.QUEUE_PREFIX then return nil end
-		return { type = "select", id = string.sub(ev.item, #ids.QUEUE_PREFIX + 1), open = ev.ev == "activate" }
+		-- Activating reads the topic in place; it never jumps out to Feishu.
+		return { type = "select", id = string.sub(ev.item, #ids.QUEUE_PREFIX + 1), open = false }
 	elseif ev.ev == "change" and type(ev.id) == "string" then
 		local id = string.match(ev.id, "%.f_([%w_]+)%.c$")
 		if id and schema.known(id) then return { type = "setting", setting = id, value = ev.value == true } end
-	elseif ev.ev == "focus" then
-		local setting = type(ev.id) == "string" and string.match(ev.id, "%.f_([%w_]+)%.wrap%.c$")
-		if setting and schema.known(setting) then return { type = "focus", mode = "setting", setting = setting }
-		elseif ev.id == ids.COMMAND_ID then return { type = "focus", mode = "command" }
-		elseif ev.id == ids.DRAFT_ID then return { type = "focus", mode = "draft" }
-		elseif type(ev.id) == "string" then
-			local target = ids.target_of(ev.id)
-			if target then return { type = "focus", mode = "draft", target = target } end
-		end
+	elseif ev.ev == "focus" and type(ev.id) == "string" then
+		local setting = string.match(ev.id, "%.f_([%w_]+)%.wrap%.c$")
+		if setting and schema.known(setting) then return { type = "focus", mode = "setting", setting = setting } end
 	end
 	return nil
 end
@@ -70,19 +75,15 @@ function input.key(model: any, key: any): any
 	if key.name == "escape" and model.reading then return { type = "action", name = "back" }
 	elseif key.name == "down" or k == "j" then return { type = "move", direction = 1 }
 	elseif key.name == "up" or k == "k" then return { type = "move", direction = -1 }
-	elseif k == "/" then return { type = "focus", mode = "command" }
 	elseif k == "q" then
 		local filter = cycle_filter(model)
 		if filter then return { type = "action", name = "filter", value = filter } end
 	elseif k == "t" then
 		return { type = "action", name = "thread-view", value = if model.thread_view == "timeline" then "chat" else "timeline" }
 	end
-	local at = tonumber(k)
-	if at and at >= 1 and at <= #views.LIST and math.floor(at) == at then
-		return { type = "action", name = "view", value = views.LIST[at].id }
-	end
-	local action, value = keymap.action(k)
-	if not action then action, value = keymap.action(key.name) end
+	local action: string?, value: string? = nil, nil
+	if k then action, value = keymap.action(k) end
+	if not action and key.name then action, value = keymap.action(key.name) end
 	return if action then { type = "action", name = action, value = value } else nil
 end
 

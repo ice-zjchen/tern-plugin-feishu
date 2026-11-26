@@ -11,6 +11,7 @@ local status = {}
 
 -- Label and display tone for every topic status.
 local LABELS: { [string]: { string } } = {
+	observed = { "已观测", "muted" },
 	queued = { "待分析", "muted" },
 	manual = { "不交给 AI", "muted" },
 	running = { "分析中", "info" },
@@ -47,7 +48,9 @@ function status.derived_replied(t: Topic): boolean
 	return true
 end
 
--- What a queue row shows as its state.
+-- What a queue row shows as its state. Ordinary topics are observed, never
+-- demanded: without a historical judgment or an explicit bot turn they read as
+-- observed whatever an old analysis phase said.
 function status.of(t: Topic): string
 	local d = t.disposition
 	if d == "doing" then
@@ -58,12 +61,19 @@ function status.of(t: Topic): string
 		return "replied"
 	end
 	local a = t.analysis
+	local explicit = t.bot_profile ~= nil or t.instruction ~= nil
 	if a.phase == "done" then
-		return if a.judgment then a.judgment.kind else "reply"
-	elseif a.phase == "queued" and t.no_agent then
+		return if a.judgment then a.judgment.kind else "observed"
+	elseif a.phase == "running" then
+		return "running"
+	elseif a.phase == "failed" and explicit then
+		return "failed"
+	elseif a.phase == "queued" and explicit then
+		return "queued"
+	elseif t.no_agent then
 		return "manual"
 	end
-	return a.phase
+	return "observed"
 end
 
 -- Finished with: nothing about it changes any more. `muted` is not settled.

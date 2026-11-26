@@ -29,8 +29,4 @@ function primitives.folded(key: string, title: string, children: { any }, open: 
 	return node
 end
 
-function primitives.kv_row(label: string, value: any): any
-	return { { primitives.t(label, "muted") }, if type(value) == "table" then value else { value } }
-end
-
 return primitives

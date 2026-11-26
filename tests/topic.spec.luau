@@ -547,7 +547,7 @@ t.test("queue uses newest evidence across chats before priority, unread or local
 	t.eq(queue[2].id, old.id)
 end)
 
-t.test("views filter involvement and keep muted topics reachable in 可忽略", function()
+t.test("views keep one observed feed and filter involvement over every lifecycle", function()
 	local s = model()
 	local direct = add_topic(s, "d", { mention = true })
 	local ambient = add_topic(s, "a", { mention = false })
@@ -568,17 +568,15 @@ t.test("views filter involvement and keep muted topics reachable in 可忽略", 
 	t.eq(by_id.ambient.holds(ambient), true)
 	t.eq(by_id.cross.holds(direct), true)
 	t.eq(by_id.cross.holds(ambient), false)
-	t.eq(#views.visible(s.topics, { view = "pending", filter = "mine" }), 2)
-	t.eq(#views.visible(s.topics, { view = "pending", filter = "ambient" }), 1)
-	local fyi = views.visible(s.topics, { view = "fyi", filter = "all" })
-	t.eq(#fyi, 1)
-	t.eq(fyi[1].id, muted.id)
+	t.eq(#views.visible(s.topics, { view = "observed", filter = "mine" }), 3)
+	t.eq(#views.visible(s.topics, { view = "observed", filter = "ambient" }), 1)
+	local all = views.visible(s.topics, { view = "observed", filter = "all" })
+	t.eq(#all, 4)
 	t.eq(status.pending(muted), false)
 	t.eq(status.needs_me(muted), false)
 	local counts = views.counts(s.topics)
-	t.eq(counts.pending, 3)
-	t.eq(counts.fyi, 1)
-	t.eq(views.tab_name(s.topics, false, nil), "飞书｜待处理3")
+	t.eq(counts.observed, 4)
+	t.eq(views.tab_name(s.topics, false, nil), "飞书｜观测4")
 	t.eq(status.target_action(self_target).key, "copy")
 end)
 
@@ -607,6 +605,110 @@ t.test("status target labels, next action and read state are topic-level", funct
 	t.eq(status.unread(made), false)
 	t.eq(status.next_action(made).key, "none")
 	t.eq(status.next_action(made).label, "已静默")
+end)
+
+t.test("progress commits are append-only, ordered, idempotent and source-timed", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	topic.add_message(made, message("m0", { time = "2026-11-01 09:59" }), { trigger = true })
+	topic.add_message(made, message("m2", { time = "2026-11-01 10:01" }), { trigger = true })
+	topic.add_message(made, message("m3", { time = "2026-11-01 10:02" }), { trigger = true })
+	local first = { summary = "已复现", evidence = { { chat_id = "c1", message_id = "m1" } } }
+	t.eq(topic.commit_progress(made, { first }), 1)
+	assert(made.progress)
+	t.eq(made.progress[1].at, "2026-11-01 10:00")
+	-- A replay of the same summary and evidence is a no-op.
+	t.eq(topic.commit_progress(made, { first }), 0)
+	t.eq(#made.progress, 1)
+	-- Evidence older than the last accepted change cannot rewrite it.
+	t.eq(topic.commit_progress(made, {
+		{ summary = "更早的记录", evidence = { { chat_id = "c1", message_id = "m0" } } },
+	}), 0)
+	t.eq(#made.progress, 1)
+	-- Out-of-order entries in one call are sorted; a later contradiction appends
+	-- without changing the accepted history.
+	t.eq(topic.commit_progress(made, {
+		{ summary = "错误率回升", evidence = { { chat_id = "c1", message_id = "m3" } } },
+		{ summary = "已回滚", evidence = { { chat_id = "c1", message_id = "m2" } } },
+	}), 2)
+	t.eq(#made.progress, 3)
+	t.eq(made.progress[1].summary, "已复现")
+	t.eq(made.progress[2].summary, "已回滚")
+	t.eq(made.progress[3].summary, "错误率回升")
+	local current = topic.current_progress(made)
+	assert(current)
+	t.eq(current.summary, "错误率回升")
+	-- Unsupported or deleted evidence drops the whole entry, never a fragment.
+	t.eq(topic.commit_progress(made, {
+		{ summary = "编造", evidence = { { chat_id = "c1", message_id = "missing" } } },
+	}), 0)
+	t.eq(topic.commit_progress(made, {
+		{ summary = "半真", evidence = {
+			{ chat_id = "c1", message_id = "m1" }, { chat_id = "c1", message_id = "missing" },
+		} },
+	}), 0)
+	made.buckets["c1"].messages[1].deleted = true
+	t.eq(topic.commit_progress(made, {
+		{ summary = "已删除证据", evidence = { { chat_id = "c1", message_id = "m1" } } },
+	}), 0)
+	made.buckets["c1"].messages[1].deleted = false
+	t.eq(#made.progress, 3)
+end)
+
+t.test("progress keeps only the newest bounded trail", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	local entries = {}
+	for index = 1, 40 do
+		table.insert(entries, {
+			summary = "变化" .. tostring(index),
+			evidence = { { chat_id = "c1", message_id = "m1" } },
+		})
+	end
+	t.eq(topic.commit_progress(made, entries), 40)
+	assert(made.progress)
+	t.eq(#made.progress, topic.MAX_PROGRESS)
+	t.eq(made.progress[1].summary, "变化11")
+	t.eq(made.progress[#made.progress].summary, "变化40")
+end)
+
+t.test("manual split drops mixed-evidence progress and moves fully supported entries", function()
+	local s = model()
+	local made = add_topic(s, "m1", { time = "2026-11-01 10:00" })
+	topic.add_message(made, message("m2", { time = "2026-11-01 10:01" }), { trigger = true })
+	made.progress = {
+		{ summary = "只留原处", at = "2026-11-01 10:00", evidence = { { chat_id = "c1", message_id = "m1" } } },
+		{ summary = "随消息移动", at = "2026-11-01 10:01", evidence = { { chat_id = "c1", message_id = "m2" } } },
+		{ summary = "跨两条消息", at = "2026-11-01 10:01", evidence = {
+			{ chat_id = "c1", message_id = "m1" }, { chat_id = "c1", message_id = "m2" },
+		} },
+	}
+	local out: { any } = {}
+	local split = topic.split(s, made.id, { "m2" }, out)
+	assert(split)
+	assert(made.progress)
+	t.eq(#made.progress, 1)
+	t.eq(made.progress[1].summary, "只留原处")
+	assert(split.progress)
+	t.eq(#split.progress, 1)
+	t.eq(split.progress[1].summary, "随消息移动")
+end)
+
+t.test("merge unions progress chronologically and drops replays", function()
+	local s = model()
+	local dst = add_topic(s, "d1", { time = "2026-11-01 10:00" })
+	local src = add_topic(s, "s1", { time = "2026-11-01 10:02" })
+	dst.progress = { { summary = "甲", at = "2026-11-01 10:00", evidence = { { chat_id = "c1", message_id = "d1" } } } }
+	src.progress = {
+		{ summary = "乙", at = "2026-11-01 10:02", evidence = { { chat_id = "c1", message_id = "s1" } } },
+		{ summary = "甲", at = "2026-11-01 10:00", evidence = { { chat_id = "c1", message_id = "d1" } } },
+	}
+	local out: { any } = {}
+	t.eq(topic.merge_topics(s, src.id, dst.id, out), true)
+	assert(dst.progress)
+	t.eq(#dst.progress, 2)
+	t.eq(dst.progress[1].summary, "甲")
+	t.eq(dst.progress[2].summary, "乙")
 end)
 
 t.done()

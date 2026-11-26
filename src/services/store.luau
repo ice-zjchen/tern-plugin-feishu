@@ -10,7 +10,6 @@ type Config = types.Config
 
 local store = {}
 local SAVE_DELAY_MS = 500
-local DECISION_TTL = 30 * 86400
 local KEY = "inbox_snapshot"
 local active: Model? = nil
 local retired: { [Model]: boolean } = setmetatable({}, { __mode = "k" }) :: any
@@ -18,34 +17,9 @@ local pending: Model? = nil
 local timer: any = nil
 local generation = 0
 
--- This is only a resurrection/tombstone ledger for raw message ids outside the
--- cached queue. Live dispositions belong solely to the model, not this table.
-function store.decisions(): { [string]: any }
-	local stored = tern.kv.get("decisions")
-	return if type(stored) == "table" then stored else {}
-end
-
-function store.record(ids: { string }, outcome: string?)
-	local stored = store.decisions()
-	local now = os.time()
-	for id, decision in stored do
-		if type(decision) ~= "table" or now - (tonumber(decision.t) or 0) > DECISION_TTL then
-			stored[id] = nil
-		end
-	end
-	for _, id in ids do
-		stored[id] = if outcome then { s = outcome, t = now } else nil
-	end
-	tern.kv.set("decisions", stored)
-end
-
 function store.stars(): { any }
 	local stored = tern.kv.get("stars")
 	return if type(stored) == "table" then stored else {}
-end
-
-function store.set_stars(list: { any })
-	tern.kv.set("stars", tern.json.array(list))
 end
 
 local function cancel()

@@ -1,93 +1,63 @@
+-- The observer queue: newest topics first, each row showing the topic title,
+-- its current recorded progress (or an explicit "暂无进展" line) and
+-- when its evidence last moved. Rows are read-only and never carry a to-do,
+-- triage or reply state.
 local p = require("./primitives")
 local ids = require("./ids")
-local status = require("../core/status")
 local views = require("../core/views")
+local markup = require("../shared/markup")
 local text = require("../shared/text")
 local time = require("../shared/time")
 local ui, t, line = p.ui, p.t, p.line
 
 local queue = {}
 
+local NO_PROGRESS = "暂无进展"
 
-local function totals(topic: any): (number, number, number)
-	local chats, total, mentions = 0, 0, 0
-	for _, bucket in topic.buckets do
-		chats += 1
-		total += #bucket.message_ids
-		for _, message in bucket.messages do
-			if message.mention then mentions += 1 end
-		end
-	end
-	return chats, total, mentions
-end
-
-local function pending_targets(topic: any): number
+local function chat_count(topic: any): number
 	local count = 0
-	for _, target in topic.reply_targets or {} do
-		if target.status == nil then count += 1 end
-	end
+	for _ in topic.buckets or {} do count += 1 end
 	return count
 end
 
-local function participants(topic: any, limit: number): string
-	local names = (topic.signals and topic.signals.participants) or {}
-	local shown = {}
-	for i = 1, math.min(#names, limit) do table.insert(shown, tostring(names[i])) end
-	if #names > limit then table.insert(shown, "等") end
-	return table.concat(shown, ", ")
-end
-
 local function title(topic: any): string
-	local judgment = topic.analysis and topic.analysis.judgment
-	if judgment and not judgment.manual and judgment.summary ~= "" then return judgment.summary end
-	if type(topic.title) == "string" and topic.title ~= "" then return topic.title end
-	for _, bucket in topic.buckets do
-		local messages = bucket.messages
-		if messages[#messages] then return messages[#messages].content end
+	local raw = topic.title
+	if type(raw) == "string" and string.find(raw, "%S") then
+		return markup.clean(raw)
 	end
 	return "（无标题议题）"
 end
 
-local function meta(topic: any): string
-	local parts = {}
-	local groups, total, mentions = totals(topic)
-	table.insert(parts, tostring(groups) .. " 个会话")
-	table.insert(parts, tostring(total) .. " 条")
-	local signals = topic.signals
-	if mentions > 0 then table.insert(parts, "@我 " .. tostring(mentions)) end
-	if signals.has_dm then table.insert(parts, "私聊") end
-	if (signals.starred_count or 0) > 0 then table.insert(parts, "星标 " .. tostring(signals.starred_count)) end
-	local pending = pending_targets(topic)
-	if pending > 0 then table.insert(parts, tostring(pending) .. " 待回复") end
-	local who = participants(topic, 2)
-	if who ~= "" then table.insert(parts, who) end
-	return table.concat(parts, " · ")
-end
-
-local function label(topic: any): { string }
-	local value = status.LABELS[status.of(topic)] or { status.of(topic), "muted" }
-	if topic.disposition == "muted" then
-		return { "已静默", "muted" }
-	elseif topic.resolution_hint and not status.settled(topic) then
-		return { "可能已解决", "warning" }
-	elseif topic.task and (topic.task.new_messages or 0) > 0 then
-		return { "任务期间有新消息", "warning" }
+local function row(topic: any, cells: number): any
+	local current = views.current_progress(topic)
+	local summary = if current then markup.clean(current.summary) else NO_PROGRESS
+	local short, full = time.format(views.latest(topic))
+	local chats = chat_count(topic)
+	local spans: { any } = {
+		text.fit(title(topic), cells),
+		"\n",
+		t(text.fit(summary, cells), if current then nil else "muted"),
+	}
+	local value: { any } = { t(short, "muted") }
+	if chats > 1 then
+		table.insert(value, "\n")
+		table.insert(value, t(tostring(chats) .. " 群", "muted"))
 	end
-	return value
+	return ui.node("item", {
+		key = topic.id,
+		role = "fl.queue.topic",
+		title = if full ~= "" then full else short,
+		label = spans,
+		value = value,
+	})
 end
 
--- The queue's involvement filters: 全部 / 涉及我 / 仅群发现 / 跨群. Counts come
--- from core/update; without them the buttons still switch filters.
+-- The four involvement filters: 全部 / 涉及我 / 仅群发现 / 跨群. They browse
+-- what is observed; they never change a topic's state.
 function queue.filters(model: any, facts: any): any
-	if model.view == "bot" then
-		return ui.node("row", { key = "filters", role = "fl.filters", gap = "xs", wrap = true }, {
-			line({ t(views.bot_label(model.cfg.bot_name) .. " · 指令与任务 · 含已处理", "muted") }),
-		})
-	end
-	local defs = facts.filters
-	local current = model.filter or "all"
 	local nodes = {}
-	for _, def in defs do
+	local current = model.filter or "all"
+	for _, def in facts.filters or {} do
 		local caption = def.label
 		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
 		table.insert(nodes, ui.button(caption, {
@@ -100,54 +70,12 @@ function queue.filters(model: any, facts: any): any
 	return ui.node("row", { key = "filters", role = "fl.filters", gap = "xs", wrap = true }, nodes)
 end
 
-local function foot(model: any, facts: any): any?
-	if model.view == "bot" then return nil end
-	local count = 0
-	for _, def in facts.views do
-		if def.id == "fyi" then count = def.count end
-	end
-	if model.view == "fyi" and not model.person then
-		return ui.node("row", { key = "quiet", role = "fl.queue.foot", justify = "between", gap = "sm" }, {
-			line({ t("正在看可忽略与已静默的议题", "muted") }),
-			ui.button("返回", { key = "back", size = "sm", variant = "quiet", actions = { click = "view=pending" } }),
-		})
-	elseif count == 0 then
-		return nil
-	end
-	return ui.node("row", { key = "quiet", role = "fl.queue.foot", justify = "between", gap = "sm" }, {
-		line({ t("可忽略 " .. tostring(count) .. " 个议题", "muted") }),
-		ui.button("查看", { key = "show", size = "sm", variant = "quiet", actions = { click = "view=fyi" } }),
-	})
-end
-
 function queue.render(model: any, facts: any, list_cells: number): any
 	local items = {}
-	for _, topic in facts.queue do
-		local judgment = topic.analysis and topic.analysis.judgment
-		local state = label(topic)
-		local timestamp, full_time = time.format(views.latest(topic))
-		local cells = math.max(8, list_cells)
-		local pri = if judgment and not judgment.manual then "[" .. judgment.pri .. "] " else ""
-		local spans: { any } = {
-			t(pri, "strong"),
-			text.fit(title(topic), math.max(6, cells - text.cells(pri) - 2)),
-		}
-		if status.unread(topic) then table.insert(spans, t(" ●", "accent")) end
-		if topic.disposition == "muted" then table.insert(spans, t(" ⏸", "muted")) end
-		table.insert(spans, "\n")
-		table.insert(spans, t(text.fit(meta(topic), cells), "muted"))
-		table.insert(items, ui.node("item", {
-			key = topic.id, role = if topic.disposition == "muted" then "fl.queue.topic.muted" else "fl.queue.topic", title = full_time,
-			label = spans,
-			value = { t(timestamp, "muted"), "\n", t(state[1], state[2]) },
-		}))
+	for _, topic in facts.queue or {} do
+		table.insert(items, row(topic, math.max(8, list_cells)))
 	end
-	local empty = if model.loading then "正在聚合飞书消息…" else "这里没有待处理的议题了。"
-	if model.view == "bot" then
-		empty = if (model.cfg.settings.bot_profile or "") == "" then "尚未配置专用机器人。请在设置中填写 lark-cli profile，再按提示绑定你的账号。"
-			elseif not model.cfg.bot_owner then "请按上方提示绑定 " .. views.bot_label(model.cfg.bot_name) .. "，之后在群里 @ 它发送指令。"
-			else views.bot_label(model.cfg.bot_name) .. " 暂无已接收的指令。这里汇总当前机器人的指令与任务，包含已处理事项。"
-	end
+	local empty = if model.loading then "正在聚合飞书消息…" else "还没有可观察的议题。"
 	local children: { any } = {
 		ui.node("list", {
 			key = "items", role = "fl.queue",
@@ -158,7 +86,7 @@ function queue.render(model: any, facts: any, list_cells: number): any
 			max = 1, grow = 1,
 		}, items),
 	}
-	if facts.has_more and model.view ~= "bot" then
+	if facts.has_more then
 		table.insert(children, ui.node("row", { key = "more", role = "fl.queue.foot", justify = "between", gap = "sm" }, {
 			line({ t("还有更早的议题", "muted") }),
 			ui.button(if model.loading_more then "加载中…" else "加载更早", {
@@ -166,10 +94,6 @@ function queue.render(model: any, facts: any, list_cells: number): any
 				actions = { click = "load-more" }, busy = model.loading_more == true, disabled = model.loading == true,
 			}),
 		}))
-	end
-	local footer = foot(model, facts)
-	if footer then
-		table.insert(children, footer)
 	end
 	return ui.node("col", { key = "queue", role = "fl.queue.panel", grow = 1, gap = "none" }, children)
 end
