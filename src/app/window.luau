@@ -6,8 +6,6 @@ local bridge = require("../shared/bridge")
 local launch = require("../services/launch")
 local task_rules = require("../core/task")
 
-bridge.migrate()
-
 local function open_workbench(cx)
 	if not cx:new_block("tern-plugin-feishu.inbox", {}, "tab") then
 		cx:toast("error", "飞书插件未就绪", "请确认当前主机已安装 tern-plugin-feishu 插件。")
@@ -70,8 +68,11 @@ local function open_task(link, cx)
 		local cwd = launch.task_workspace(current.workspace, current.default_workspace)
 		-- A different workspace discovers its own project configuration and skills.
 		local config = if cwd == env.cwd then " --config " .. launch.quote(env.config) else ""
+		local process_env = launch.environment()
 		local pane = cx.agents:start({ prompt = current.prompt, cwd = cwd, how = "tab",
-			command = launch.quote(launch.program()) .. " --cwd " .. launch.quote(cwd) .. " --allow-home" .. config })
+			command = "/usr/bin/env " .. launch.quote("PATH=" .. process_env.PATH) .. " "
+				.. launch.quote("LARKSUITE_CLI_PROFILE=" .. process_env.LARKSUITE_CLI_PROFILE) .. " "
+				.. launch.quote(launch.program()) .. " --cwd " .. launch.quote(cwd) .. " --allow-home" .. config })
 		bridge.bind(pane, id, request_id)
 		bridge.update(id, request_id, { pane = pane, state = "working", began = false, result = false })
 		-- Names/colours are conveniences; their failure cannot lose a started task.
@@ -105,7 +106,11 @@ local function open_started(cx)
 	end
 	tern.timer(AUTO_OPEN_MS, open_started)
 end
-tern.timer(AUTO_OPEN_MS, open_started)
+-- Window KV is host-backed. Do not wait for the host during entry loading.
+tern.timer(1, function(cx)
+	bridge.migrate()
+	open_started(cx)
+end)
 
 local function lifecycle(ev, cx)
 	local binding = bridge.binding(ev.pane)

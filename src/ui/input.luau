@@ -11,6 +11,10 @@ local input = {}
 local VISIBLE_ACTIONS: { [string]: boolean } = {
 	refresh = true, ["load-more"] = true, settings = true, filter = true, shelf = true,
 	["toggle-sources"] = true,
+	["toggle-health"] = true, ["reopen-review"] = true,
+	["review-reread"] = true, ["review-pick"] = true, ["review-correct"] = true, ["review-cancel"] = true,
+	["review-more"] = true, ["review-open"] = true,
+	["retry-quarantined"] = true,
 	["queue-page"] = true,
 	["thread-view"] = true, ["open-chat"] = true, ["open-evidence"] = true,
 	related = true, ["open-thread"] = true, ["close-thread"] = true, ["close-more"] = true, back = true,
@@ -80,6 +84,15 @@ function input.event(model: any, ev: any): any
 			if not id then return nil end
 			return { type = "action", name = ev.act, value = id }
 		end
+		-- Onboarding confirmation is a plain domain event, not an action: it must
+		-- apply scope, whitelist and lookback atomically before the first read.
+		if ev.act == "complete-onboarding" then
+			local settings = model.cfg.settings or {}
+			return { type = "complete-onboarding", chat_scope = settings.chat_scope,
+				chat_whitelist = settings.chat_whitelist, lookback_days = settings.lookback_days }
+		end
+		if ev.act == "skip-onboarding" then return { type = "skip-onboarding" } end
+		if ev.act == "clear-auth-pause" and model.cluster_auth_paused then return { type = "clear-auth-pause" } end
 		if VISIBLE_ACTIONS[ev.act] then return { type = "action", name = ev.act, value = ev.value } end
 		return nil
 	elseif ev.ev == "select" or ev.ev == "activate" then
@@ -103,6 +116,9 @@ function input.key(model: any, key: any, inspector: boolean?): any
 		if (key.text or key.name) ~= "t" then return nil end
 	end
 	if model.mode then return { type = "field-key", key = key } end
+	if model.review_pick and key.name == "escape" then
+		return { type = "action", name = "review-cancel" }
+	end
 	if key.ctrl or key.meta or key.alt then return nil end
 	local k = key.text or key.name
 	if model.page == "settings" then

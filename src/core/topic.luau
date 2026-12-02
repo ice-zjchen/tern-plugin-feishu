@@ -685,6 +685,31 @@ function topic.add_message(t: Topic, raw: any, options: AddOptions?): boolean
 	return true
 end
 
+-- Fill a previously locator-only message with its real body after a reread.
+-- Identity, chat and time stay those of the locator when the new copy omits
+-- them; nothing is invented and the bucket's latest boundary is refreshed.
+function topic.fill_message(t: Topic, raw: any): boolean
+	local message = normalize(raw, nil, nil, nil)
+	if message.id == "" then return false end
+	for chat_id, bucket in t.buckets do
+		for i, existing in bucket.messages do
+			if existing.id == message.id then
+				if message.chat_id == "" then message.chat_id = chat_id end
+				if message.time == "" then message.time = existing.time end
+				if message.link == nil then message.link = existing.link end
+				message.mine = message.mine or existing.mine
+				bucket.messages[i] = message
+				if message.time >= bucket.latest_time then
+					bucket.latest_time, bucket.latest_link = message.time, message.link
+				end
+				merge_signals(t, message, message.starred == true, false)
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function initial_analysis(): types.Analysis
 	return { phase = "queued", gen = 0, backlog = false, force = false, reanalyze = false, run = nil }
 end
@@ -870,11 +895,213 @@ function topic.expire_muted(model: Model, now: number): number
 	return count
 end
 
+local function parse_any_time(value: any): number?
+	if type(value) ~= "string" or value == "" then return nil end
+	return time.parse_iso(value) or time.parse(value)
+end
+
+function topic.is_dormant(t: Topic): boolean
+	return t.dormant_at ~= nil or t.observation_stopped == true
+end
+
+-- Restores a dormant or observation-stopped topic back into the active recall
+-- pool without modifying its ID, reading bookmarks, or synthesizing progress.
+function topic.revive(t: Topic)
+	t.dormant_at = nil
+	t.observation_stopped = nil
+end
+
+local function whitelist_matches(raw_list: any, chat_id: string, chat_name: string?): boolean
+	if type(raw_list) ~= "string" then return false end
+	local normalized = string.gsub(raw_list, "，", ",")
+	local lower_name = string.lower(chat_name or "")
+	local lower_id = string.lower(chat_id)
+	for token in string.gmatch(normalized, "[^,]+") do
+		local trimmed = (string.gsub(token, "^%s*(.-)%s*$", "%1"))
+		if trimmed ~= "" then
+			local needle = string.lower(trimmed)
+			if needle == lower_id or (lower_name ~= "" and string.find(lower_name, needle, 1, true) ~= nil) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Whether `chat_id` is currently within the active observation scope.
+-- Exited/hidden/removed chats return false so they do not block dormancy.
+function topic.monitored_chat(model: Model, chat_id: string, chat_name: string?): boolean
+	local cov = model.source_coverage and model.source_coverage[chat_id]
+	if cov and cov.stopped == true then return false end
+	local rule = model.cfg.rules and model.cfg.rules[chat_id]
+	if rule and rule.mode == "hide" then return false end
+	local settings: { [string]: any } = model.cfg.settings or {}
+	if type(settings.ignore_keywords) == "string" and settings.ignore_keywords ~= "" then
+		local normalized = string.gsub(settings.ignore_keywords, "，", ",")
+		local lower_name = string.lower(chat_name or "")
+		for word in string.gmatch(normalized, "[^,%s]+") do
+			if lower_name ~= "" and string.find(lower_name, string.lower(word), 1, true) ~= nil then
+				return false
+			end
+		end
+	end
+	if settings.chat_scope == "whitelist" then
+		return whitelist_matches(settings.chat_whitelist, chat_id, chat_name)
+	end
+	return true
+end
+
+local function chat_watermark_epoch(model: Model, chat_id: string): number?
+	local cov = model.source_coverage and model.source_coverage[chat_id]
+	local raw = (cov and cov.watermark) or (model.chat_watermarks and model.chat_watermarks[chat_id])
+	return parse_any_time(raw)
+end
+
+local function has_pending_before(model: Model, chat_id: string, expiry: number): boolean
+	for _, pending in model.pending_clusters or {} do
+		if pending.chat_id == chat_id then
+			for _, message in pending.messages or {} do
+				local at = parse_any_time(message.time)
+				if not at or at <= expiry then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Moves topics into the historical recall pool once continuous coverage on all
+-- currently monitored sources passes `last_message_time + dormant_days` with no
+-- pending messages inside that window. Topics whose sources have all exited
+-- monitoring move out of the active pool immediately as `observation_stopped`.
+-- Never implies business completion, never alters reading bookmarks or progress.
+function topic.expire_dormant(model: Model, now: number): { dormant: number, stopped: number }
+	local result = { dormant = 0, stopped = 0 }
+	local raw_days = tonumber(model.cfg.settings and model.cfg.settings.dormant_days) or 7
+	local days = if raw_days == 3 or raw_days == 7 or raw_days == 14 or raw_days == 30 then raw_days else 7
+	local window_sec = days * 86400
+	for _, t in model.topics do
+		if topic.protected(t) or status.settled(t) or t.observation_stopped then
+			continue
+		end
+		local monitored: { string } = {}
+		local bucket_count = 0
+		local last_epoch: number? = nil
+		for chat_id, bucket in t.buckets do
+			bucket_count += 1
+			local at = parse_any_time(bucket.latest_time)
+			if at and (last_epoch == nil or at > (last_epoch :: number)) then
+				last_epoch = at
+			end
+			if topic.monitored_chat(model, chat_id, bucket.chat_name) then
+				table.insert(monitored, chat_id)
+			end
+		end
+		if bucket_count == 0 then continue end
+		if #monitored == 0 then
+			-- Every source left observation (whitelist/rule/keyword/coverage exit),
+			-- even a topic that already went quiet: record the exit once without
+			-- rewriting its dormancy timestamp, bookmarks or progress.
+			t.observation_stopped = true
+			if t.dormant_at == nil then t.dormant_at = iso(now) end
+			result.stopped += 1
+			continue
+		end
+		if t.dormant_at ~= nil then continue end
+		local anchor = last_epoch or parse_any_time(t.updated_at)
+		if not anchor then continue end
+		local expiry = anchor + window_sec
+		if now < expiry then continue end
+		local covered = true
+		for _, chat_id in monitored do
+			local wm = chat_watermark_epoch(model, chat_id)
+			if not wm or wm < expiry or has_pending_before(model, chat_id, expiry) then
+				covered = false
+				break
+			end
+		end
+		if covered then
+			t.dormant_at = iso(now)
+			result.dormant += 1
+		end
+	end
+	return result
+end
+
 starred_sender = function(cfg: types.Config, sender_id: string): boolean
 	for _, star in cfg.stars do
 		if star.id == sender_id then return true end
 	end
 	return false
+end
+
+-- Remove one message from its owning topic for a manual attribution move.
+-- Ownership is either a stored body or a durable `checked` marker (a locator
+-- whose body was never cached), so both are removed. Returns false when the
+-- message is cited by a progress entry (its claim would become unsupported) or
+-- does not belong to the topic. Empty buckets are dropped; a topic left without
+-- evidence is removed from the model.
+function topic.remove_message(model: Model, topic_id: string, chat_id: string, msg_id: string): boolean
+	local t = topic.find(model, topic_id)
+	if not t then return false end
+	for _, entry in t.progress or {} do
+		for _, pair in entry.evidence or {} do
+			if pair.chat_id == chat_id and pair.message_id == msg_id then return false end
+		end
+	end
+	local bucket = t.buckets[chat_id]
+	local at, listed, trigger = nil, nil, nil
+	if bucket then
+		for i, message in bucket.messages do
+			if message.id == msg_id then at = i; break end
+		end
+		listed = table.find(bucket.message_ids, msg_id)
+		trigger = table.find(bucket.trigger_ids, msg_id)
+	end
+	local checked_at = nil
+	for i, entry in t.checked or {} do
+		if entry.id == msg_id then checked_at = i; break end
+	end
+	if at == nil and listed == nil and checked_at == nil then return false end
+	if bucket then
+		if at ~= nil then table.remove(bucket.messages, at) end
+		if listed ~= nil then table.remove(bucket.message_ids, listed) end
+		if trigger ~= nil then table.remove(bucket.trigger_ids, trigger) end
+		if #bucket.message_ids == 0 then
+			t.buckets[chat_id] = nil
+		else
+			bucket.latest_time, bucket.latest_link, bucket.unread_count = "", nil, 0
+			for _, message in bucket.messages do
+				if message.time >= bucket.latest_time then bucket.latest_time, bucket.latest_link = message.time, message.link end
+				if not message.mine and not message.deleted then bucket.unread_count += 1 end
+			end
+			bucket.watermark = nil
+		end
+	end
+	if checked_at ~= nil then
+		table.remove(t.checked :: { types.CheckedMessage }, checked_at)
+		if #(t.checked :: { types.CheckedMessage }) == 0 then t.checked = nil end
+	end
+	if next(t.buckets) == nil then
+		for i, item in model.topics do
+			if item == t then
+				table.remove(model.topics, i)
+				break
+			end
+		end
+		if model.selected == t.id then model.selected = nil end
+		return true
+	end
+	local entities = t.signals.entities
+	derive_signals(t)
+	t.signals.entities = entities
+	t.updated_at = iso(model.cfg.now)
+	t.revision += 1
+	topic.bump_epoch(t)
+	t.analysis.phase = if t.analysis.judgment and t.analysis.judgment.manual then "done" else "queued"
+	t.analysis.error = nil
+	return true
 end
 
 -- Split selected message ids out of a topic. Both halves get a new epoch, no
@@ -1237,7 +1464,9 @@ local function bucket_blocked(model: Model, t: Topic, bucket: ChatBucket, ignore
 	if s.hide_bots and all_bots then return true end
 	if s.hide_atall and all_at_all and not any_mention and bucket.chat_type ~= "p2p" then return true end
 	local scope = s.chat_scope
-	if scope == nil or scope == "mentions_only" then
+	if scope == "mentions_only" then
+		if not any_mention then return true end
+	elseif scope == nil or scope == "strong_signals" then
 		local wanted = (any_mention and s.source_mention)
 			or (any_at_all and not s.hide_atall)
 			or (bucket.chat_type == "p2p" and s.source_dm)

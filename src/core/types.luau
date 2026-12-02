@@ -195,6 +195,16 @@ export type Topic = {
 	-- Reader bookmarks over the feed; never used for scope or authorization.
 	followed: boolean?,
 	shelved: Shelved?,
+	-- Recall pool lifecycle: moved to historical pool after continuous coverage
+	-- without new messages (`dormant_at`), or when all sources exited monitoring
+	-- (`observation_stopped`). Never implies business completion.
+	dormant_at: string?,
+	observation_stopped: boolean?,
+	-- Active manual corrections awaiting locked-target progress re-evaluation.
+	pending_reeval: { [string]: string }?,
+	-- Explicitly admitted `unchanged` evidence. Absent means unknown (legacy or
+	-- never adjudicated); it must never be inferred from unreferenced messages.
+	checked: { CheckedMessage }?,
 	resolution_hint: string?,
 	reply_targets: { ReplyTarget },
 
@@ -255,6 +265,96 @@ export type SplitConstraints = {
 -- A message body already committed, with enough provenance to evict it only
 -- after both the committed history interval and the search lookback pass it.
 export type SeenMessage = { chat_id: string, time: string }
+
+-- Per-source collection coverage boundary and latest error state.
+export type SourceCoverage = {
+	chat_id: string,
+	chat_name: string?,
+	start: string?,
+	watermark: string?,
+	error: string?,
+	last_error_at: number?,
+	stopped: boolean?,
+}
+
+-- Bounded receipt metadata for an ignored (`noise`) message. Original message
+-- bodies live in a separate bounded cache (7 days / 1,000 items / 4 MiB), never
+-- inside the hot snapshot.
+export type NoiseReceipt = {
+	id: string,
+	chat_id: string,
+	chat_name: string?,
+	chat_type: string?,
+	time: string,
+	judged_at: number,
+	link: string?,
+	sender_name: string?,
+	reason: string?,
+}
+
+-- A single unit quarantined into 「未判定」 after 3 content/protocol failures
+-- on the same frozen input.
+export type QuarantinedUnit = {
+	id: string,
+	unit: MessageCluster,
+	reason: string,
+	failures: number,
+	failed_at: number,
+	frozen_key: string,
+	topic_id: string?,
+}
+
+-- A message explicitly adjudicated `unchanged` for one topic. Only durable
+-- markers written at admission appear here; a missing progress citation is never
+-- treated as evidence of an unchanged check.
+export type CheckedMessage = {
+	id: string,
+	chat_id: string,
+	chat_name: string,
+	time: string,
+	link: string?,
+	sender_name: string?,
+	judged_at: number,
+}
+
+-- Durable audit record of a manual 「其实相关」 correction on `noise` or `unchanged`.
+export type CorrectionReceipt = {
+	id: string,
+	message_id: string,
+	chat_id: string,
+	from_state: "noise" | "unchanged",
+	original_topic_id: string?,
+	target_topic_id: string,
+	corrected_at: number,
+	reeval_status: "pending" | "done" | "missing_body",
+	reeval_error: string?,
+}
+
+-- Per frozen input: 0 requests a solo retry; positive counts only solo content failures.
+export type UnitFailure = {
+	frozen_key: string,
+	count: number,
+	reason: string?,
+}
+
+-- One outstanding manual body reread. `gen` is monotonic per model; a response
+-- must echo it so two reads of the same message cannot land out of order.
+export type ReviewRequest = {
+	gen: number,
+	chat_id: string,
+	reread: boolean,
+}
+
+-- A fetched or attempted body for an ignored/unchanged message. Transient:
+-- the bounded body cache itself lives outside the hot snapshot.
+export type ReviewBody = {
+	chat_id: string?,
+	message: any,
+	error: string?,
+	gen: number?,
+	at: number?,
+	pending: boolean?,
+}
 
 -- Settings, rules and stars as of this dispatch: the core never reads storage.
 export type Config = {
@@ -335,10 +435,31 @@ export type Model = {
 	-- Message bodies already persisted, for source dedupe. Never bot authorization.
 	seen_message_ids: { [string]: SeenMessage },
 	-- Noise decisions kept until they pass history and search retention.
-	noise_receipts: { [string]: string },
-	-- Topicizer batch bookkeeping. Transient; never saved.
+	-- Legacy entries are ISO/local time strings; new entries are NoiseReceipt.
+	noise_receipts: { [string]: any },
+	-- First-open onboarding completion; existing upgraded snapshots set true.
+	onboarding_done: boolean?,
+	-- Per-source continuous coverage boundaries and latest fetch errors.
+	source_coverage: { [string]: SourceCoverage }?,
+	-- Pipeline health metrics (persisted where meaningful across reloads).
+	last_cluster_at: number?,
+	cluster_fail_streak: number?,
+	-- Single-unit content/protocol failure counts and quarantined 「未判定」 units.
+	unit_failures: { [string]: UnitFailure }?,
+	quarantined: { [string]: QuarantinedUnit }?,
+	-- Durable user correction receipts and monotonic ID counter.
+	corrections: { CorrectionReceipt }?,
+	correction_seq: number?,
+	-- Request generation is durable; the in-flight lease is process-local.
 	cluster_gen: number,
 	cluster_request: any,
+	-- A service failure parks its original plan until the shared deadline.
+	-- The snapshot references pending message IDs rather than duplicating bodies.
+	cluster_retry_batch: any,
+	cluster_backoff_until: number?,
+	cluster_backoff_step: number?,
+	cluster_auth_paused: string?,
+	cluster_split_limit: number?,
 	drafting: { [string]: any },
 	-- The binding code and listener error are transient. Accepted command IDs are
 	-- checkpointed to prevent event redelivery from starting a second task.
@@ -349,6 +470,26 @@ export type Model = {
 	bot_pending: { [string]: any }?,
 	-- Transient multi-select for disambiguation commands. Not saved.
 	marked: { [string]: boolean }?,
+	-- Review panels and a body reread in flight. All transient, never saved.
+	health_open: boolean?,
+	review_open: boolean?,
+	review_gen: number?,
+	review_requests: { [string]: ReviewRequest }?,
+	review_bodies: { [string]: ReviewBody }?,
+	-- Accumulated page counts for each bounded review list; reset on close.
+	review_page_ignored: number?,
+	review_page_undecided: number?,
+	review_page_unchanged: number?,
+	review_page_targets: number?,
+	-- The ignored or unchanged message currently choosing a correction target.
+	review_pick: {
+		message_id: string,
+		chat_id: string,
+		from_state: "noise" | "unchanged",
+		original_topic_id: string?,
+		chat_name: string?,
+		time: string?,
+	}?,
 }
 
 return {}

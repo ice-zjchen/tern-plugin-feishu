@@ -143,6 +143,10 @@ function fetch.run(request: any, done: (any) -> ())
 	for key, value in request.chat_watermarks or {} do
 		watermarks[key] = value
 	end
+	local first_starts: { [string]: string } = {}
+	for chat_id, coverage in request.source_coverage or {} do
+		if coverage.start and not watermarks[chat_id] then first_starts[chat_id] = coverage.start end
+	end
 	local seen: { [string]: any } = {}
 	for key in request.seen or {} do
 		seen[key] = true
@@ -214,6 +218,7 @@ function fetch.run(request: any, done: (any) -> ())
 		-- `--is-at-me` also matches @all; only an actual mention of this open_id
 		-- proves a personal mention.
 		local direct = mentions_me(message, me)
+		if scope == "mentions_only" and not direct then return false end
 		if settings.hide_atall and not direct and markup.mentions_all(tostring(message.content or "")) then
 			return false
 		end
@@ -229,25 +234,27 @@ function fetch.run(request: any, done: (any) -> ())
 		end
 	end
 
-	local function page_event(chat: any, pending: { any }, watermark: string?, final: boolean, err: string?): any
-		return {
-			type = "fetch-page", gen = request.gen, chat_id = chat.chat_id, chat_name = chat.chat_name,
-			chat_type = chat.chat_type, pending = pending, watermark = watermark, final = final, error = err,
-		}
-	end
-
 	local function pull_chat(chat: any, next: () -> ())
 		local finish = now
 		local boundary = watermarks[chat.chat_id]
 		local at = if type(boundary) == "string" then time.parse_iso(boundary) else nil
-		local start = if at then at - 1 else now - lookback
+		local first = first_starts[chat.chat_id]
+		local start = if at then at - 1 else (first and time.parse_iso(first)) or now - lookback
+		local start_iso = time.iso_utc(start)
+		local function page_event(pending: { any }, watermark: string?, final: boolean, err: string?): any
+			return {
+				type = "fetch-page", gen = request.gen, chat_id = chat.chat_id, chat_name = chat.chat_name,
+				chat_type = chat.chat_type, start = start_iso, stopped = false, pending = pending,
+				watermark = watermark, final = final, error = err,
+			}
+		end
 		local token: string? = nil
 		local used: { [string]: boolean } = {}
 		local function page()
 			lark.chat_messages({ chat_id = chat.chat_id, start = start, finish = finish, token = token, page_size = 50 }, function(data, err)
 				if err then
 					error_text = append_error(error_text, err)
-					done(page_event(chat, {}, nil, true, err))
+					done(page_event({}, nil, true, err))
 					next()
 					return
 				end
@@ -273,25 +280,25 @@ function fetch.run(request: any, done: (any) -> ())
 					remember(deltas)
 					if extra_err then
 						error_text = append_error(error_text, extra_err)
-						done(page_event(chat, deltas, nil, true, extra_err))
+						done(page_event(deltas, nil, true, extra_err))
 						next()
 						return
 					end
 					if not data.has_more then
-						done(page_event(chat, deltas, time.iso_utc(finish), true, nil))
+						done(page_event(deltas, time.iso_utc(finish), true, nil))
 						next()
 						return
 					end
-					done(page_event(chat, deltas, nil, false, nil))
+					done(page_event(deltas, nil, false, nil))
 					if not data.page_token then
 						error_text = append_error(error_text, "分页游标缺失，未推进历史边界。")
-						done(page_event(chat, {}, nil, true, "分页游标缺失，未推进历史边界。"))
+						done(page_event({}, nil, true, "分页游标缺失，未推进历史边界。"))
 						next()
 						return
 					end
 					if used[data.page_token] then
 						error_text = append_error(error_text, "分页游标重复，未推进历史边界。")
-						done(page_event(chat, {}, nil, true, "分页游标重复，未推进历史边界。"))
+						done(page_event({}, nil, true, "分页游标重复，未推进历史边界。"))
 						next()
 						return
 					end
@@ -318,17 +325,17 @@ function fetch.run(request: any, done: (any) -> ())
 				table.insert(sources, { filters = filters, key = key })
 			end
 		end
-		if settings.source_mention or not settings.hide_atall then
+		if scope == "mentions_only" or settings.source_mention or not settings.hide_atall then
 			add({ "--is-at-me" })
 		end
-		if settings.source_dm then
+		if scope ~= "mentions_only" and settings.source_dm then
 			add({ "--chat-type", "p2p" })
 		end
 		local stars = {}
 		for _, star in request.stars or {} do
 			table.insert(stars, star.id)
 		end
-		if #stars > 0 and settings.source_star then
+		if scope ~= "mentions_only" and #stars > 0 and settings.source_star then
 			add({ "--sender", table.concat(stars, ",") })
 		end
 		if #sources == 0 then
@@ -496,6 +503,14 @@ function fetch.run(request: any, done: (any) -> ())
 		})
 	end
 
+	-- Before consent (or after skipping), identity is the only permitted read.
+	if request.identity_only or (scope == "whitelist" and #allowed_tokens == 0) then
+		lark.whoami(function(id, err)
+			me, error_text = id, err
+			finish()
+		end)
+		return
+	end
 	if more then
 		run_search(finish)
 		return
@@ -507,7 +522,7 @@ function fetch.run(request: any, done: (any) -> ())
 		end
 		me = id
 		local function collect()
-			if scope == "mentions_only" then
+			if scope == "mentions_only" or scope == "strong_signals" then
 				run_search(finish)
 				return
 			end
@@ -551,6 +566,10 @@ function fetch.run(request: any, done: (any) -> ())
 						local chat_name = tostring(raw.name or chat_id)
 						local chat_type = if raw.chat_mode == "p2p" then "p2p" else "group"
 						local dissolved = raw.chat_status == "dissolved" or raw.chat_status == "dissolved_save"
+						if dissolved and request.source_coverage and request.source_coverage[chat_id] then
+							done({ type = "fetch-page", gen = request.gen, chat_id = chat_id, chat_name = chat_name,
+								stopped = true, pending = {}, final = true })
+						end
 						if not dissolved and not seen_chats[chat_id] and allowed_chat(chat_id, chat_name, chat_type) then
 							seen_chats[chat_id] = true
 							table.insert(chats, { chat_id = chat_id, chat_name = chat_name, chat_type = chat_type })

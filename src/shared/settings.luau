@@ -6,7 +6,21 @@ local settings = {}
 
 local function stored(): { [string]: any }
 	local value = tern.kv.get("settings")
-	return if type(value) == "table" then value else {}
+	local all = if type(value) == "table" then value else {}
+	-- Migrate on first use, never during require: window KV calls need the
+	-- host connection, which may not be ready while plugins are loading.
+	local changed = false
+	if type(all.model) == "string" then
+		all.model_analysis = all.model_analysis or all.model
+		all.model_relevance = all.model_relevance or all.model
+		all.model, changed = nil, true
+	end
+	if all.source_atall ~= nil then
+		if all.hide_atall == nil then all.hide_atall = all.source_atall == false end
+		all.source_atall, changed = nil, true
+	end
+	if changed then tern.kv.set("settings", all) end
+	return all
 end
 
 function settings.get(id: string): any
@@ -39,28 +53,6 @@ function settings.set_rule(chat_id: string, rule: any)
 	local all = settings.rules()
 	all[chat_id] = rule
 	tern.kv.set("chat_rules", all)
-end
-
--- Settings written by earlier versions, carried over once.
-do
-	local all = stored()
-	local changed = false
-	if type(all.model) == "string" then
-		-- One model for every turn became one per purpose.
-		all.model_analysis = all.model_analysis or all.model
-		all.model_relevance = all.model_relevance or all.model
-		all.model, changed = nil, true
-	end
-	if all.source_atall ~= nil then
-		-- The switch this replaced kept @所有人 when on.
-		if all.hide_atall == nil then
-			all.hide_atall = all.source_atall == false
-		end
-		all.source_atall, changed = nil, true
-	end
-	if changed then
-		tern.kv.set("settings", all)
-	end
 end
 
 return settings

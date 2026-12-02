@@ -327,6 +327,36 @@ t.test("fetch pages are atomic: pending dedupe, body ledger and watermark only w
 	assert(s2.problem and string.find(s2.problem, "page-a", 1, true) and string.find(s2.problem, "final-b", 1, true))
 end)
 
+t.test("pending reply chains survive a chat rename and reload without losing evidence", function()
+	local s = model(); s.fetch_gen = 1
+	update.apply(s, { type = "fetch-page", gen = 1, chat_id = "chat",
+		pending = pending_page("chat:root", { pending_message("root") }) })
+	local reply = pending_message("reply", "chat", "恢复后补充的消息")
+	reply.chat_name = "研发（已恢复）"
+	reply.root_id = "root"
+	local page = pending_page("chat:root", { reply })
+	page[1].chat_name = reply.chat_name
+	update.apply(s, { type = "fetch-page", gen = 1, chat_id = "chat", pending = page })
+	local saved = snapshot.encode(s)
+	local loaded = snapshot.decode(saved, s.cfg)
+	assert(loaded)
+	local chain = loaded.pending_clusters["chat:root"]
+	t.eq(#chain.messages, 2)
+	t.eq(chain.messages[1].id, "root")
+	t.eq(chain.messages[1].chat_name, "研发")
+	t.eq(chain.messages[2].id, "reply")
+	t.eq(chain.messages[2].chat_name, reply.chat_name)
+	t.eq(chain.messages[2].content, reply.content)
+	t.eq(chain.messages[2].root_id, "root")
+	t.eq(loaded.seen_message_ids.reply.chat_id, "chat")
+	-- Only mutable names may differ, never the conversation or its type.
+	saved.pending_clusters["chat:root"].messages[2].chat_id = "other-chat"
+	t.errors(function() snapshot.decode(saved, s.cfg) end, "messages[2]")
+	saved.pending_clusters["chat:root"].messages[2].chat_id = "chat"
+	saved.pending_clusters["chat:root"].messages[2].chat_type = "p2p"
+	t.errors(function() snapshot.decode(saved, s.cfg) end, "messages[2]")
+end)
+
 t.test("bot bodies leave real reply chains and never re-route later history", function()
 	local s = model(); s.fetch_gen = 1
 	configure_bot(s)

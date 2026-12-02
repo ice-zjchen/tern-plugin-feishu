@@ -8,7 +8,7 @@ echo "== compile"
 find . -name '*.luau' -not -path './design/*' -print0 | xargs -0 luau-compile --null
 
 echo "== type-check (pure core and shared modules)"
-luau-analyze --mode=strict src/core/*.luau $(grep -L 'require("tern")' src/shared/*.luau) src/services/stage.luau src/ui/ids.luau src/ui/input.luau tests/*.luau
+luau-analyze --mode=strict src/core/*.luau $(grep -L 'require("tern")' src/shared/*.luau) src/services/stage.luau src/services/topicizer_input.luau src/ui/ids.luau src/ui/input.luau tests/*.luau
 
 echo "== tests"
 for f in tests/*.spec.luau; do

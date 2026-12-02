@@ -1,13 +1,29 @@
--- Business reads use the current user's identity; dedicated bot identity and
--- event-listener helpers explicitly select their profile. Credentials stay in CLI.
+-- Business reads use the configured user's profile; dedicated bot identity and
+-- event-listener helpers explicitly select their independent profile. Credentials stay in CLI.
 
 local tern = require("tern")
+local settings = require("../shared/settings")
 local time = require("../shared/time")
 
 local lark = {}
 
 local ENV = { LARKSUITE_CLI_NO_UPDATE_NOTIFIER = "1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER = "1" }
 local NOT_STARTED = "无法启动 lark-cli。请安装 CLI，或通过命令面板「飞书 Feishu / Lark：设置 lark-cli 路径」指定可执行文件。"
+
+local function user_argv(): { string }
+	local argv = { tern.kv.get("cli") or "lark-cli" }
+	local profile = settings.get("cli_profile")
+	if profile ~= "" then
+		table.insert(argv, "--profile")
+		table.insert(argv, profile)
+	end
+	return argv
+end
+
+local function login_command(): string
+	local profile = settings.get("cli_profile")
+	return "lark-cli" .. (if profile == "" then "" else " --profile '" .. string.gsub(profile, "'", "'\\''") .. "'") .. " auth login"
+end
 
 local function decode(text: string): any
 	local ok, value = pcall(tern.json.decode, text)
@@ -23,7 +39,7 @@ local function failure(envelope: any, fallback: string): string
 	local message = tostring(detail.message or fallback)
 	if type(detail.missing_scopes) == "table" then
 		message = "缺少飞书权限：" .. table.concat(detail.missing_scopes, ", ")
-			.. "\n请在终端运行：lark-cli auth login --scope \"" .. table.concat(detail.missing_scopes, " ") .. "\""
+			.. "\n请在终端运行：" .. login_command() .. " --scope \"" .. table.concat(detail.missing_scopes, " ") .. "\""
 	elseif type(detail.hint) == "string" then
 		message ..= "\n" .. detail.hint
 	end
@@ -32,7 +48,7 @@ end
 
 -- Runs `lark-cli args…`; `done` gets the envelope's data, or nil and an error.
 local function run(args: { string }, opts: { stdin: string?, timeout_ms: number?, cwd: string? }?, done: (any, string?) -> ())
-	local argv: { string } = { tern.kv.get("cli") or "lark-cli" }
+	local argv: { string } = user_argv()
 	for _, arg in args do
 		table.insert(argv, arg)
 	end
@@ -55,7 +71,7 @@ local function run(args: { string }, opts: { stdin: string?, timeout_ms: number?
 				return
 			end
 			if envelope.identity ~= nil and envelope.identity ~= "user" then
-				done(nil, "lark-cli 返回的不是用户身份。请在终端运行 lark-cli auth login。")
+				done(nil, "lark-cli 返回的不是用户身份。请在终端运行 " .. login_command() .. "。")
 				return
 			end
 			done(envelope.data, nil)
@@ -74,14 +90,17 @@ lark.iso = iso
 
 -- The current user's open_id.
 function lark.whoami(done: (string?, string?) -> ())
+	local argv = user_argv()
+	table.insert(argv, "auth")
+	table.insert(argv, "status")
 	local started = pcall(function()
-		tern.process.run({ tern.kv.get("cli") or "lark-cli", "auth", "status" }, { env = ENV, timeout_ms = 20000 }, function(result)
+		tern.process.run(argv, { env = ENV, timeout_ms = 20000 }, function(result)
 			local status = decode(result.stdout)
 			local user = status and status.identities and status.identities.user
 			if type(user) == "table" and type(user.openId) == "string" then
 				done(user.openId, nil)
 			else
-				done(nil, "lark-cli 未登录用户身份。请在终端运行 lark-cli auth login --domain im。")
+				done(nil, "lark-cli 未登录用户身份。请在终端运行 " .. login_command() .. " --domain im。")
 			end
 		end)
 	end)

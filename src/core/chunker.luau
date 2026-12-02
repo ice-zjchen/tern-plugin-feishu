@@ -41,6 +41,15 @@ export type MessageCluster = {
 	root_id: string?,
 	mention: boolean,
 	generation: number,
+	-- Trailing messages from a committed hot-thread prefix, passed to the model
+	-- as read-only context only (never citable as new progress evidence).
+	readonly_context: { PendingMessage }?,
+	-- Confirmed target inherited from a committed prefix or manual correction.
+	pinned_topic_id: string?,
+	-- Correction receipt ID when this unit is a locked-target re-evaluation.
+	correction_id: string?,
+	-- Last dispatch timestamp for least-recently-scheduled fair rotation.
+	last_scheduled_at: number?,
 }
 
 -- A persisted cluster with its derived routing data.
@@ -59,6 +68,10 @@ export type Unit = {
 	latest_time: string,
 	latest_id: string,
 	new_count: number,
+	readonly_context: { PendingMessage }?,
+	pinned_topic_id: string?,
+	correction_id: string?,
+	last_scheduled_at: number?,
 }
 
 export type IngestMeta = {
@@ -318,15 +331,15 @@ function chunker.units(pending: { [string]: MessageCluster }?): { Unit }
 						table.insert(entities, entity)
 					end
 				end
-				if message.sender_name ~= "" and not participant_seen[message.sender_name] then
+				if type(message.sender_name) == "string" and message.sender_name ~= "" and not participant_seen[message.sender_name] then
 					participant_seen[message.sender_name] = true
 					table.insert(participants, message.sender_name)
 				end
-				if message.sender_id ~= "" and not participant_id_seen[message.sender_id] then
+				if type(message.sender_id) == "string" and message.sender_id ~= "" and not participant_id_seen[message.sender_id] then
 					participant_id_seen[message.sender_id] = true
 					table.insert(participant_ids, message.sender_id)
 				end
-				if message.time >= latest_time then
+				if type(message.time) == "string" and message.time >= latest_time then
 					latest_time, latest_id = message.time, message.id
 				end
 			end
@@ -354,10 +367,18 @@ function chunker.units(pending: { [string]: MessageCluster }?): { Unit }
 				latest_time = latest_time,
 				latest_id = latest_id,
 				new_count = new_count,
+				readonly_context = cluster.readonly_context,
+				pinned_topic_id = cluster.pinned_topic_id,
+				correction_id = cluster.correction_id,
+				last_scheduled_at = cluster.last_scheduled_at,
 			})
 		end
 	end
 	table.sort(units, function(a: Unit, b: Unit): boolean
+		local sa, sb = a.last_scheduled_at or 0, b.last_scheduled_at or 0
+		if sa ~= sb then
+			return sa < sb
+		end
 		if a.latest_time ~= b.latest_time then
 			return a.latest_time < b.latest_time
 		end
@@ -366,11 +387,42 @@ function chunker.units(pending: { [string]: MessageCluster }?): { Unit }
 	return units
 end
 
--- Splits units into batches bounded by message count and text size. A single
--- oversized unit is still sent alone; batches never split a reply chain.
-function chunker.batches(units: { Unit }, limits: { max_messages: number?, max_chars: number? }?): { { Unit } }
+-- Deterministic content version for one message, used to detect local edits or
+-- recalls on a frozen unit without comparing full text everywhere.
+function chunker.message_version(message: PendingMessage): string
+	local content = tostring(message.content or "")
+	local h = 5381
+	for i = 1, #content do
+		h = (h * 33 + string.byte(content, i)) % 4294967296
+	end
+	return table.concat({
+		message.id,
+		message.time,
+		if message.deleted then "D" else "A",
+		tostring(#content),
+		tostring(h),
+	}, ":")
+end
+
+-- Deterministic fingerprint for a frozen list of messages.
+function chunker.frozen_key(messages: { PendingMessage }): string
+	local parts: { string } = {}
+	for _, message in messages do
+		table.insert(parts, chunker.message_version(message))
+	end
+	return table.concat(parts, "\n")
+end
+
+-- Splits units into batches bounded by message count, text size and optional
+-- unit count. A single oversized unit is still sent alone; batches never split
+-- a reply chain.
+function chunker.batches(
+	units: { Unit },
+	limits: { max_messages: number?, max_chars: number?, max_units: number? }?
+): { { Unit } }
 	local max_messages = (limits and limits.max_messages) or MAX_BATCH_MESSAGES
 	local max_chars = (limits and limits.max_chars) or MAX_BATCH_CHARS
+	local max_units = limits and limits.max_units
 	local batches: { { Unit } } = {}
 	local current: { Unit } = {}
 	local messages, chars = 0, 0
@@ -385,7 +437,11 @@ function chunker.batches(units: { Unit }, limits: { max_messages: number?, max_c
 		for _, message in unit.messages do
 			unit_chars += #message.content + #message.sender_name + 32
 		end
-		if #current > 0 and (messages + #unit.messages > max_messages or chars + unit_chars > max_chars) then
+		if #current > 0 and (
+			messages + #unit.messages > max_messages
+			or chars + unit_chars > max_chars
+			or (max_units ~= nil and #current >= max_units)
+		) then
 			flush()
 		end
 		table.insert(current, unit)

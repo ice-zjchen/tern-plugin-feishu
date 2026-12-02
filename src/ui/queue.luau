@@ -11,7 +11,7 @@ local ui, t, line = p.ui, p.t, p.line
 
 local queue = {}
 
-local NO_PROGRESS = "暂无进展"
+local NO_PROGRESS = "尚无有据变化记录"
 local NEW_PROGRESS = "有新进展"
 
 -- Storage keeps the filter id "all"; the source control names it 全部 so the
@@ -136,28 +136,57 @@ function queue.nav(model: any, facts: any, compact: boolean?): any
 end
 
 -- One row: title with an optional 有新进展 badge, the current progress summary
--- on its own line, then a quiet time/source line, with an adjacent star. Title
--- and summary are separate sibling buttons; both select the topic, while the
--- star only toggles 关注. No button is nested inside another, so a star click
+-- on its own line, then the latest evidenced change and the monitoring coverage
+-- boundary: what was read, what is still backlog and whether a source stopped.
+-- Title and summary are separate sibling buttons; both select the topic, while
+-- the star only toggles 关注. No button is nested inside another, so a star click
 -- can never open or mark the topic read.
-local function row(topic: any, selected: boolean): any
+local function row(model: any, topic: any, selected: boolean): any
 	local current = views.current_progress(topic)
 	local summary = if current then markup.clean(current.summary) else NO_PROGRESS
-	local short, full = time.format(views.latest(topic))
+	local coverage = views.topic_coverage(model, topic)
 	local chats = chat_count(topic)
-	local meta: { string } = {}
+	local meta: { any } = {}
+	local function add(text: string, token: string?)
+		if #meta > 0 then table.insert(meta, t(" · ", "muted")) end
+		table.insert(meta, t(text, token or "muted"))
+	end
 	local name = chat_name(topic)
-	if name then table.insert(meta, name) elseif chats > 1 then table.insert(meta, tostring(chats) .. " 群") end
-	if short ~= "" then table.insert(meta, short) end
+	if name then add(name) elseif chats > 1 then add(tostring(chats) .. " 群") end
+	if current and current.at ~= "" then
+		local short = time.format(current.at)
+		add("有据变化 " .. (if short ~= "" then short else current.at))
+	else
+		add("暂无有据变化")
+	end
+	if coverage.all_stopped then
+		add("来源已退出")
+	elseif not views.history_scope(model.cfg.settings.chat_scope) then
+		add("仅检索命中", "muted")
+	elseif coverage.covered_until then
+		add("采集至 " .. (views.coverage_time(coverage.covered_until) or coverage.covered_until))
+	else
+		add("采集水位未知")
+	end
+	if coverage.has_gaps and not coverage.all_stopped then add("有缺口", "warning") end
+	local backlog = 0
+	for _, source in coverage.pending_by_source do backlog += source.count end
+	if backlog > 0 then add("积压 " .. tostring(backlog) .. " 条", "accent") end
+	if coverage.undecided_count > 0 then add("未判定 " .. tostring(coverage.undecided_count), "warning") end
+	if topic.observation_stopped then
+		add("停止观测")
+	elseif topic.dormant_at then
+		add("已沉寂")
+	end
 	if topic.shelved == "until_progress" then
-		table.insert(meta, "有进展时恢复")
+		add("有进展时恢复")
 	elseif topic.shelved == "always" then
-		table.insert(meta, "手动恢复")
+		add("手动恢复")
 	end
 	local title_row: { any } = {
 		ui.button(title(topic), {
 			key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",
-			title = if full ~= "" then full else short,
+			title = if current and current.at ~= "" then current.at else title(topic),
 			actions = { click = "select=" .. topic.id },
 		}),
 	}
@@ -168,13 +197,11 @@ local function row(topic: any, selected: boolean): any
 		ui.node("row", { key = "titleline", role = "fl.queue.titleline", gap = "xs", align = "center" }, title_row),
 		ui.button(summary, {
 			key = "summary", role = "fl.queue.summary", variant = "quiet", size = "sm",
-			title = if full ~= "" then full else short,
+			title = if current and current.at ~= "" then current.at else summary,
 			actions = { click = "select=" .. topic.id },
 		}),
+		line(meta, { key = "meta", role = "fl.queue.meta" }),
 	}
-	if #meta > 0 then
-		table.insert(label, line({ t(table.concat(meta, " · "), "muted") }, { key = "meta", role = "fl.queue.meta" }))
-	end
 	return ui.node("row", {
 		key = topic.id,
 		role = if selected then "fl.queue.row.current" else "fl.queue.row",
@@ -237,7 +264,7 @@ function queue.render(model: any, facts: any): any
 	local from, to = page_window(total, selected_at)
 	local rows: { any } = {}
 	for i = from, to do
-		table.insert(rows, row(all[i], model.selected == all[i].id))
+		table.insert(rows, row(model, all[i], model.selected == all[i].id))
 	end
 	if total == 0 then
 		table.insert(rows, line({ t(empty_copy(model), "muted") }, { key = "empty", role = "fl.queue.empty" }))

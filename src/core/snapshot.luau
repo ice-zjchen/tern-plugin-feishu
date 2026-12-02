@@ -8,6 +8,7 @@ local schema = require("../shared/schema")
 local task_rules = require("./task")
 local topic_lib = require("./topic")
 local views = require("./views")
+local chunker = require("./chunker")
 
 type Model = types.Model
 type Topic = types.Topic
@@ -16,6 +17,7 @@ type ReplyTarget = types.ReplyTarget
 type Config = types.Config
 type ThreadMessage = types.ThreadMessage
 type ProgressEntry = types.ProgressEntry
+type CheckedMessage = types.CheckedMessage
 
 local snapshot = {}
 local ANALYSIS_INTERRUPTED = "分析在重载时中断，未自动重试。按 r 手动重试。"
@@ -175,6 +177,23 @@ local function identity_array(value: any, path: string): { string }
 	return out
 end
 
+-- Whether a stored snapshot predates the P0 observation workbench. Versions 1-3
+-- are always legacy; a v4 snapshot written before P0 lacks the explicit
+-- `onboarding_done` marker. New v4 snapshots always write that marker (false
+-- before onboarding, true after), so absence is unambiguous. This is the same
+-- predicate the service uses for the one-time migration backup and for telling
+-- runtime to preserve legacy `mentions_only` scope semantics.
+function snapshot.pre_p0(value: any): boolean
+	if type(value) ~= "table" then
+		return false
+	end
+	local version = value.version
+	if version == 1 or version == 2 or version == 3 then
+		return true
+	end
+	return version == 4 and value.onboarding_done == nil
+end
+
 function snapshot.empty(cfg: Config): Model
 	return {
 		cfg = cfg, topics = {}, view = "observed", filter = "all", shelf = "all", thread_view = "chat",
@@ -185,6 +204,10 @@ function snapshot.empty(cfg: Config): Model
 		chat_watermarks = {}, chat_rotation = nil, topic_seq = 0, pending_clusters = {},
 		split_constraints = { pairs = {}, thread_route_overrides = {} },
 		seen_message_ids = {}, noise_receipts = {}, cluster_gen = 0, cluster_request = nil, drafting = {}, bot_pending = {},
+		-- A new install has not chosen its sources yet; older snapshots migrate as done.
+		onboarding_done = false,
+		-- Transient review state; deliberately absent from encode/decode.
+		review_gen = 0, review_requests = {}, review_bodies = {},
 	}
 end
 
@@ -625,6 +648,30 @@ local function read_progress(value: any, path: string, present: { [string]: { [s
 	return if #out > 0 then out else nil
 end
 
+local function read_checked(value: any, path: string): { CheckedMessage }?
+	if value == nil then return nil end
+	local out: { CheckedMessage } = {}
+	local seen: { [string]: boolean } = {}
+	for i, raw in array(value, path) do
+		local p = path .. "[" .. tostring(i) .. "]"
+		local entry = object(raw, p)
+		local id = identity(entry.id, p .. ".id")
+		if not seen[id] then
+			seen[id] = true
+			table.insert(out, {
+				id = id,
+				chat_id = identity(entry.chat_id, p .. ".chat_id"),
+				chat_name = string_value(entry.chat_name, p .. ".chat_name", ""),
+				time = string_value(entry.time, p .. ".time", ""),
+				link = optional_string(entry.link, p .. ".link"),
+				sender_name = optional_string(entry.sender_name, p .. ".sender_name"),
+				judged_at = number_value(entry.judged_at, p .. ".judged_at"),
+			})
+		end
+	end
+	return out
+end
+
 local function read_topic(value: any, path: string): Topic
 	local t = object(value, path)
 	local buckets: { [string]: ChatBucket } = {}
@@ -658,6 +705,7 @@ local function read_topic(value: any, path: string): Topic
 		involvement = choice(t.involvement, path .. ".involvement", { "direct", "ambient" }, "ambient"),
 		related_topics = read_related(t.related_topics, path .. ".related_topics"),
 		progress = read_progress(t.progress, path .. ".progress", present),
+		checked = read_checked(t.checked, path .. ".checked"),
 		followed = optional_boolean(t.followed, path .. ".followed"),
 		shelved = read_shelved(t.shelved, path .. ".shelved"),
 		resolution_hint = optional_string(t.resolution_hint, path .. ".resolution_hint"),
@@ -690,6 +738,15 @@ local function read_topic(value: any, path: string): Topic
 	-- never manufactures an unread burst for prior topics.
 	local seen = optional_count(t.read_progress, path .. ".read_progress")
 	topic.read_progress = if seen == nil then topic_lib.latest_progress_seq(topic) else math.min(seen, high)
+	topic.dormant_at = optional_string(t.dormant_at, path .. ".dormant_at")
+	topic.observation_stopped = optional_boolean(t.observation_stopped, path .. ".observation_stopped")
+	if t.pending_reeval ~= nil then
+		local reeval: { [string]: string } = {}
+		for cid, mid in object(t.pending_reeval, path .. ".pending_reeval") do
+			reeval[identity(cid, path .. ".pending_reeval key")] = identity(mid, path .. ".pending_reeval." .. tostring(cid))
+		end
+		if next(reeval) ~= nil then topic.pending_reeval = reeval end
+	end
 	return topic
 end
 
@@ -726,7 +783,9 @@ local function read_cluster(value: any, path: string): types.MessageCluster
 	local messages = {}
 	for i, raw in array(c.messages, path .. ".messages") do
 		local message = read_cluster_message(raw, path .. ".messages[" .. tostring(i) .. "]")
-		if message.chat_id ~= cluster_chat or message.chat_name ~= cluster_name or message.chat_type ~= cluster_type then
+		-- Names are mutable display metadata: replies fetched after a rename
+		-- may carry a different name within the same durable reply chain.
+		if message.chat_id ~= cluster_chat or message.chat_type ~= cluster_type then
 			invalid(path .. ".messages[" .. tostring(i) .. "]", "the cluster's chat identity")
 		end
 		table.insert(messages, message)
@@ -735,6 +794,13 @@ local function read_cluster(value: any, path: string): types.MessageCluster
 		invalid(path .. ".messages", "at least one message")
 	end
 	array(c.entities, path .. ".entities")
+	local readonly_context: { types.ClusterMessage }? = nil
+	if c.readonly_context ~= nil then
+		readonly_context = {}
+		for i, raw in array(c.readonly_context, path .. ".readonly_context") do
+			table.insert(readonly_context :: { types.ClusterMessage }, read_cluster_message(raw, path .. ".readonly_context[" .. tostring(i) .. "]"))
+		end
+	end
 	return {
 		cluster_id = identity(c.cluster_id, path .. ".cluster_id"),
 		chat_id = cluster_chat,
@@ -745,6 +811,10 @@ local function read_cluster(value: any, path: string): types.MessageCluster
 		root_id = optional_string(c.root_id, path .. ".root_id"),
 		mention = boolean_value(c.mention, path .. ".mention"),
 		generation = count_value(c.generation, path .. ".generation"),
+		readonly_context = readonly_context,
+		pinned_topic_id = optional_string(c.pinned_topic_id, path .. ".pinned_topic_id"),
+		correction_id = optional_string(c.correction_id, path .. ".correction_id"),
+		last_scheduled_at = optional_number(c.last_scheduled_at, path .. ".last_scheduled_at"),
 	}
 end
 
@@ -758,6 +828,56 @@ local function read_pending(value: any, path: string): { [string]: types.Message
 		clusters[cluster.cluster_id] = cluster
 	end
 	return clusters
+end
+
+-- Parked service retries keep candidate cards, evidence boundaries and routing
+-- constraints frozen. Bodies already live in pending_clusters; reference them
+-- by ID and version, so a growing thread is not silently added to the retry.
+local function encode_retry(batch: any): any
+	if not batch then return nil end
+	local stored = table.clone(batch)
+	stored.units = {}
+	for _, unit in batch.units do
+		local header = table.clone(unit)
+		header.messages, header.readonly_context = nil, nil
+		table.insert(stored.units, header)
+	end
+	return copy_data(stored, "cluster_retry_batch")
+end
+
+local function decode_retry(raw: any, pending: { [string]: types.MessageCluster }): any
+	if raw == nil then return nil end
+	local path = "cluster_retry_batch"
+	local batch = copy_data(object(raw, path), path)
+	local keys = object(batch.frozen_keys, path .. ".frozen_keys")
+	object(batch.snapshot, path .. ".snapshot")
+	object(batch.allowed_by_unit, path .. ".allowed_by_unit")
+	local units = array(batch.units, path .. ".units")
+	local keep = 0
+	for _, unit in units do
+		local id = identity(unit.cluster_id, path .. ".cluster_id")
+		local source = pending[id]
+		local mids = string_array(unit.message_ids, path .. ".message_ids")
+		local messages = {}
+		if source and source.chat_id == unit.chat_id then
+			local by_id: { [string]: types.ClusterMessage } = {}
+			for _, msg in source.messages do by_id[msg.id] = msg end
+			for _, mid in mids do
+				local msg = by_id[mid]
+				if not msg then break end
+				table.insert(messages, msg)
+			end
+		end
+		if source and #messages == #mids and #messages > 0 and chunker.frozen_key(messages) == keys[id] then
+			unit.messages, unit.readonly_context = messages, source.readonly_context
+			keep += 1
+			units[keep] = unit
+		else
+			keys[id], batch.allowed_by_unit[id], batch.forced[id] = nil, nil, nil
+		end
+	end
+	for i = #units, keep + 1, -1 do units[i] = nil end
+	return if keep > 0 then batch else nil
 end
 
 local function read_constraints(value: any, path: string): types.SplitConstraints
@@ -857,10 +977,111 @@ function snapshot.decode(value: any, cfg: Config): Model?
 		model.seen_message_ids = read_seen(stored.seen_message_ids, "seen_message_ids")
 		if stored.noise_receipts ~= nil then
 			for id, raw in object(stored.noise_receipts, "noise_receipts") do
-				model.noise_receipts[identity(id, "noise_receipts key")] = string_value(raw, "noise_receipts." .. tostring(id))
+				local key = identity(id, "noise_receipts key")
+				if type(raw) == "string" then
+					model.noise_receipts[key] = raw
+				elseif type(raw) == "table" then
+					local p = "noise_receipts." .. key
+					model.noise_receipts[key] = {
+						id = identity(raw.id or key, p .. ".id"),
+						chat_id = identity(raw.chat_id, p .. ".chat_id"),
+						chat_name = optional_string(raw.chat_name, p .. ".chat_name"),
+						chat_type = optional_string(raw.chat_type, p .. ".chat_type"),
+						time = string_value(raw.time, p .. ".time"),
+						judged_at = optional_number(raw.judged_at, p .. ".judged_at") or 0,
+						link = optional_string(raw.link, p .. ".link"),
+						sender_name = optional_string(raw.sender_name, p .. ".sender_name"),
+						reason = optional_string(raw.reason, p .. ".reason"),
+					}
+				else
+					invalid("noise_receipts." .. key, "string or noise receipt")
+				end
 			end
 		end
 		model.cluster_gen = count_value(stored.cluster_gen, "cluster_gen", 0)
+		if stored.source_coverage ~= nil then
+			local coverage: { [string]: types.SourceCoverage } = {}
+			for cid, raw in object(stored.source_coverage, "source_coverage") do
+				local key = identity(cid, "source_coverage key")
+				local p = "source_coverage." .. key
+				local entry = object(raw, p)
+				coverage[key] = {
+					chat_id = identity(entry.chat_id or key, p .. ".chat_id"),
+					chat_name = optional_string(entry.chat_name, p .. ".chat_name"),
+					start = optional_string(entry.start, p .. ".start"),
+					watermark = optional_string(entry.watermark, p .. ".watermark"),
+					error = optional_string(entry.error, p .. ".error"),
+					last_error_at = optional_number(entry.last_error_at, p .. ".last_error_at"),
+					stopped = optional_boolean(entry.stopped, p .. ".stopped"),
+				}
+			end
+			model.source_coverage = coverage
+		end
+		model.last_cluster_at = optional_number(stored.last_cluster_at, "last_cluster_at")
+		model.cluster_fail_streak = optional_count(stored.cluster_fail_streak, "cluster_fail_streak")
+		model.cluster_auth_paused = optional_string(stored.cluster_auth_paused, "cluster_auth_paused")
+		model.cluster_backoff_until = optional_number(stored.cluster_backoff_until, "cluster_backoff_until")
+		model.cluster_backoff_step = optional_count(stored.cluster_backoff_step, "cluster_backoff_step")
+		model.cluster_retry_batch = decode_retry(stored.cluster_retry_batch, model.pending_clusters)
+		if stored.unit_failures ~= nil then
+			local fails: { [string]: types.UnitFailure } = {}
+			for cid, raw in object(stored.unit_failures, "unit_failures") do
+				local key = identity(cid, "unit_failures key")
+				local p = "unit_failures." .. key
+				local entry = object(raw, p)
+				fails[key] = {
+					frozen_key = string_value(entry.frozen_key, p .. ".frozen_key"),
+					count = count_value(entry.count, p .. ".count"),
+					reason = optional_string(entry.reason, p .. ".reason"),
+				}
+			end
+			model.unit_failures = fails
+		end
+		if stored.quarantined ~= nil then
+			local qmap: { [string]: types.QuarantinedUnit } = {}
+			for cid, raw in object(stored.quarantined, "quarantined") do
+				local key = identity(cid, "quarantined key")
+				local p = "quarantined." .. key
+				local entry = object(raw, p)
+				qmap[key] = {
+					id = identity(entry.id or key, p .. ".id"),
+					unit = read_cluster(entry.unit, p .. ".unit"),
+					reason = string_value(entry.reason, p .. ".reason"),
+					failures = count_value(entry.failures, p .. ".failures"),
+					failed_at = number_value(entry.failed_at, p .. ".failed_at"),
+					frozen_key = string_value(entry.frozen_key, p .. ".frozen_key"),
+					topic_id = optional_string(entry.topic_id, p .. ".topic_id"),
+				}
+			end
+			model.quarantined = qmap
+		end
+		if stored.corrections ~= nil then
+			local list: { types.CorrectionReceipt } = {}
+			for i, raw in array(stored.corrections, "corrections") do
+				local p = "corrections[" .. tostring(i) .. "]"
+				local entry = object(raw, p)
+				table.insert(list, {
+					id = identity(entry.id, p .. ".id"),
+					message_id = identity(entry.message_id, p .. ".message_id"),
+					chat_id = identity(entry.chat_id, p .. ".chat_id"),
+					from_state = choice(entry.from_state, p .. ".from_state", { "noise", "unchanged" }) :: "noise" | "unchanged",
+					original_topic_id = optional_string(entry.original_topic_id, p .. ".original_topic_id"),
+					target_topic_id = identity(entry.target_topic_id, p .. ".target_topic_id"),
+					corrected_at = number_value(entry.corrected_at, p .. ".corrected_at"),
+					reeval_status = choice(entry.reeval_status, p .. ".reeval_status", { "pending", "done", "missing_body" }) :: "pending" | "done" | "missing_body",
+					reeval_error = optional_string(entry.reeval_error, p .. ".reeval_error"),
+				})
+			end
+			model.corrections = list
+		end
+		model.correction_seq = optional_count(stored.correction_seq, "correction_seq")
+	end
+	-- Pre-P0 snapshots already have a chosen scope: never show first-open
+	-- onboarding, even when the legacy snapshot happens to be empty.
+	if snapshot.pre_p0(stored) then
+		model.onboarding_done = true
+	else
+		model.onboarding_done = boolean_value(stored.onboarding_done, "onboarding_done", false)
 	end
 	model.loaded = true
 	model.me = optional_string(stored.me, "me")
@@ -1018,7 +1239,10 @@ local function encode_topic(topic: Topic): any
 		buckets = buckets, signals = copy_data(topic.signals, "signals"),
 		involvement = topic.involvement, related_topics = copy_data(topic.related_topics, "related_topics"),
 		progress = progress, progress_seq = topic.progress_seq, read_progress = topic.read_progress,
+		checked = if topic.checked and #topic.checked > 0 then copy_data(topic.checked, "checked") else nil,
 		followed = topic.followed, shelved = topic.shelved,
+		dormant_at = topic.dormant_at, observation_stopped = topic.observation_stopped,
+		pending_reeval = if topic.pending_reeval then copy_data(topic.pending_reeval, "pending_reeval") else nil,
 		resolution_hint = topic.resolution_hint, reply_targets = targets,
 		analysis = encode_analysis(topic.analysis),
 		disposition = topic.disposition,
@@ -1045,10 +1269,19 @@ end
 local function encode_cluster(cluster: types.MessageCluster): any
 	local messages = {}
 	for _, message in cluster.messages do table.insert(messages, encode_cluster_message(message)) end
+	local readonly_context = nil
+	if cluster.readonly_context and #cluster.readonly_context > 0 then
+		readonly_context = {}
+		for _, message in cluster.readonly_context do
+			table.insert(readonly_context :: { any }, encode_cluster_message(message))
+		end
+	end
 	return {
 		cluster_id = cluster.cluster_id, chat_id = cluster.chat_id, chat_name = cluster.chat_name,
 		chat_type = cluster.chat_type, messages = messages, entities = table.clone(cluster.entities),
 		root_id = cluster.root_id, mention = cluster.mention, generation = cluster.generation,
+		readonly_context = readonly_context, pinned_topic_id = cluster.pinned_topic_id,
+		correction_id = cluster.correction_id, last_scheduled_at = cluster.last_scheduled_at,
 	}
 end
 
@@ -1056,6 +1289,21 @@ function snapshot.encode(model: Model): any
 	local pending: any = {}
 	for id, cluster in model.pending_clusters do
 		pending[id] = encode_cluster(cluster)
+	end
+	local quarantined: any = nil
+	if model.quarantined and next(model.quarantined) ~= nil then
+		quarantined = {}
+		for id, entry in model.quarantined do
+			quarantined[id] = {
+				id = entry.id,
+				unit = encode_cluster(entry.unit),
+				reason = entry.reason,
+				failures = entry.failures,
+				failed_at = entry.failed_at,
+				frozen_key = entry.frozen_key,
+				topic_id = entry.topic_id,
+			}
+		end
 	end
 	local stored: any = {
 		version = 4, topics = {}, images = {}, interrupted_chat = model.talking,
@@ -1075,6 +1323,18 @@ function snapshot.encode(model: Model): any
 		seen_message_ids = copy_data(model.seen_message_ids, "seen_message_ids"),
 		noise_receipts = copy_data(model.noise_receipts, "noise_receipts"),
 		cluster_gen = model.cluster_gen,
+		onboarding_done = model.onboarding_done,
+		source_coverage = if model.source_coverage then copy_data(model.source_coverage, "source_coverage") else nil,
+		last_cluster_at = model.last_cluster_at,
+		cluster_fail_streak = model.cluster_fail_streak,
+		cluster_auth_paused = model.cluster_auth_paused,
+		cluster_backoff_until = model.cluster_backoff_until,
+		cluster_backoff_step = model.cluster_backoff_step,
+		cluster_retry_batch = encode_retry(model.cluster_retry_batch),
+		unit_failures = if model.unit_failures then copy_data(model.unit_failures, "unit_failures") else nil,
+		quarantined = quarantined,
+		corrections = if model.corrections then copy_data(model.corrections, "corrections") else nil,
+		correction_seq = model.correction_seq,
 	}
 	for _, topic in model.topics do
 		table.insert(stored.topics, encode_topic(topic))

@@ -21,8 +21,8 @@ schema.GROUPS = {
 schema.FIELDS = ({
 	{ id = "agent_enabled", group = "agent", kind = "switch", default = true, label = "自动观测进展", hint = "在采集范围内归集新消息；只记录有原文支持的进展变化" },
 	{ id = "agent_images", group = "environment", kind = "switch", default = true, label = "机器人指令图片分析", hint = "仅用于显式授权的机器人指令；普通进展不上传图片" },
-	{ id = "topic_history_days", group = "agent", kind = "choice", default = 14, choices = { 7, 14, 30 }, label = "历史 Topic 回看天数", hint = "已完结 Topic 参与关联检索、拆合约束与静默吸收的天数" },
 	{ id = "topic_history_days", group = "agent", kind = "choice", default = 14, choices = { 7, 14, 30 }, label = "关联历史议题（天）", hint = "观测新消息时，回看这段时间内的历史议题" },
+	{ id = "dormant_days", group = "agent", kind = "choice", default = 7, choices = { 3, 7, 14, 30 }, label = "议题沉寂周期（天）", hint = "在测关联来源覆盖完整且无新消息超过此天数时，移入历史召回池" },
 
 	{ id = "thinking", group = "environment", kind = "choice", default = "default", choices = { "default", "off", "low", "medium", "high" }, label = "思考强度" },
 	{ id = "model_analysis", group = "environment", kind = "text", default = "", label = "机器人指令研判模型", hint = "仅用于显式指令；留空使用默认模型" },
@@ -31,10 +31,11 @@ schema.FIELDS = ({
 	{ id = "workspace", group = "environment", kind = "text", default = "", label = "Workspace 目录", hint = "AI 分析和任务的启动目录，支持绝对路径或 ~/；留空或不存在时用插件数据目录" },
 	{ id = "skills_dir", group = "environment", kind = "text", default = "", label = "Skills 目录", hint = "额外技能目录，相对 Workspace；留空用默认发现规则" },
 
+	{ id = "cli_profile", group = "sources", kind = "text", default = "", label = "lark-cli Profile", hint = "用户查询、AI 分析及新任务的 lark-cli profile；留空不指定 profile，使用 CLI 当前默认。与机器人 profile 独立；下次查询或进程启动生效，已开任务不切换" },
 	{ id = "source_mention", group = "sources", kind = "switch", default = true, label = "@我" },
 	{ id = "source_dm", group = "sources", kind = "switch", default = true, label = "私聊" },
 	{ id = "source_star", group = "sources", kind = "switch", default = true, label = "采集星标联系人的消息", hint = "按发送者补充消息来源，与议题列表中的关注星标无关" },
-	{ id = "chat_scope", group = "sources", kind = "choice", default = "mentions_only", choices = { "mentions_only", "recent_active", "all_unmuted", "whitelist" }, label = "采集范围", hint = "仅强信号：检索 @我/私聊/星标；最近活跃：每轮取最近活跃的会话；全部未免打扰：按创建时间轮转；白名单：仅匹配指定会话" },
+	{ id = "chat_scope", group = "sources", kind = "choice", default = "mentions_only", choices = { "mentions_only", "recent_active", "all_unmuted", "whitelist", "strong_signals" }, label = "采集范围", hint = "仅 @我：只检查直接提及；仅强信号：按设置检索 @我/私聊/星标；指定会话：仅匹配白名单" },
 	{ id = "chat_limit", group = "sources", kind = "choice", default = 20, choices = { 10, 20, 50, 100 }, label = "每轮扫描会话数", hint = "每轮最多读取的会话数；也是会话列表轮转预算，到末页后从头开始" },
 	{ id = "chat_whitelist", group = "sources", kind = "text", default = "", label = "指定会话", hint = "填写群名关键词或会话 ID，多个用逗号分隔。采集范围选「指定会话」后生效" },
 	{ id = "bot_profile", group = "sources", kind = "text", default = "", label = "@机器人 立即处理", hint = "专用机器人在 lark-cli 中的 profile 名；留空不启用。只处理你本人在群里 @机器人 的指令" },

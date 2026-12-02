@@ -13,6 +13,10 @@ local cluster = {}
 
 local MAX_ACTIVE = 30
 local MAX_SETTLED = 20
+-- Per-unit candidate quota. The union of cards stays within the existing token
+-- budget; each unit still gets a genuinely unit-specific shortlist.
+local MAX_UNIT_ACTIVE = 8
+local MAX_UNIT_SETTLED = 5
 local MAX_CARD_ENTITIES = 12
 local MAX_CARD_PARTICIPANTS = 8
 local MAX_TITLE = 120
@@ -97,13 +101,27 @@ end
 
 local ACTIVE = { snoozed = true, doing = true, handoff = true, muted = true }
 
+local function is_dormant_topic(topic: any): boolean
+	return type(topic) == "table" and (topic.dormant_at ~= nil or topic.observation_stopped == true)
+end
+
 local function is_active(topic: any): boolean
+	if is_dormant_topic(topic) then
+		return false
+	end
 	local disposition = topic.disposition
 	return disposition == nil or ACTIVE[disposition] == true
 end
 
 local function is_settled(topic: any): boolean
-	return topic.disposition == "archived" or topic.disposition == "replied"
+	return is_dormant_topic(topic) or topic.disposition == "archived" or topic.disposition == "replied"
+end
+
+-- Dormant or observation-stopped topics live in the historical recall pool, but
+-- unlike legacy archived/replied topics they can be revived with their original
+-- ID when new evidence confirms continuation of the same event.
+local function is_revivable(topic: any): boolean
+	return is_dormant_topic(topic) and topic.disposition ~= "archived" and topic.disposition ~= "replied"
 end
 
 -- A deterministic override may attach only to a live local target. Archived,
@@ -248,7 +266,8 @@ local function card_of(topic: any, kind: string): any
 		id = topic.id,
 		context_epoch = topic.context_epoch or 0,
 		disposition = topic.disposition,
-		status = topic.disposition or "pending",
+		status = if is_revivable(topic) then (if topic.observation_stopped then "observation_stopped" else "dormant")
+			else topic.disposition or "pending",
 		title = topic.title or "",
 		summary = summary_of(topic),
 		entities = entity_list,
@@ -263,67 +282,128 @@ local function card_of(topic: any, kind: string): any
 	return card
 end
 
-local function take_ranked(list: { any }, limit: number): { any }
-	local strong, weak = {}, {}
-	for _, item in list do
-		if item.score > 0 then
-			table.insert(strong, item)
-		else
-			table.insert(weak, item)
+-- Candidate evidence for one unit against one topic. A thread relation, an
+-- exact entity hit or the same chat are strong: they may be cited by that unit.
+-- A participant-only match is a weak description signal and never grants
+-- attach permission by itself, so the same participant in every chat cannot
+-- manufacture a cross-owner candidate.
+local function unit_match(topic: any, unit: any, entities: { [string]: boolean }, participants: { [string]: boolean }): any
+	local chat_hit = false
+	for chat_id in topic.buckets or {} do
+		if chat_id == unit.chat_id then
+			chat_hit = true
+			break
 		end
 	end
-	local function order(a: any, b: any): boolean
-		if a.score ~= b.score then
-			return a.score > b.score
+	local entity_hits = 0
+	for _, entity in (if type(topic.signals) == "table" and type(topic.signals.entities) == "table" then topic.signals.entities else {}) do
+		if entities[string.lower(tostring(entity))] then
+			entity_hits += 1
 		end
-		if a.recency ~= b.recency then
-			return a.recency > b.recency
-		end
-		return a.id < b.id
 	end
+	local participant_hits = 0
+	for _, id in (if type(topic.signals) == "table" and type(topic.signals.participant_ids) == "table" then topic.signals.participant_ids else {}) do
+		if participants[tostring(id)] then
+			participant_hits += 1
+		end
+	end
+	local thread_hit = unit.pinned_topic_id == topic.id
+	if not thread_hit and type(unit.root_id) == "string" then
+		for _, bucket in topic.buckets or {} do
+			for _, id in bucket.message_ids or {} do
+				if id == unit.root_id then
+					thread_hit = true
+					break
+				end
+			end
+			if thread_hit then
+				break
+			end
+		end
+	end
+	return {
+		thread = thread_hit,
+		entities = math.min(entity_hits, 5),
+		chat = chat_hit,
+		participants = math.min(participant_hits, 5),
+		strong = thread_hit or entity_hits > 0 or chat_hit,
+	}
+end
+
+-- Known thread relation first, then exact entity hits above same-chat-only,
+-- then participants as a weak signal. Time never erases an exact entity match.
+local function unit_rank(a: any, b: any): boolean
+	if a.match.thread ~= b.match.thread then
+		return a.match.thread
+	end
+	if a.match.entities ~= b.match.entities then
+		return a.match.entities > b.match.entities
+	end
+	if a.match.chat ~= b.match.chat then
+		return a.match.chat
+	end
+	if a.match.participants ~= b.match.participants then
+		return a.match.participants > b.match.participants
+	end
+	if a.recency ~= b.recency then
+		return a.recency > b.recency
+	end
+	return a.id < b.id
+end
+
+-- Round-robin union of the per-unit shortlists, then recent topics fill what is
+-- left of the same token budget. The union stays bounded, so no single unit can
+-- crowd out the others.
+local function assemble_union(lists: { { any } }, limit: number, recent: { any }): { any }
+	local union, seen = {}, {}
+	local deepest = 0
+	for _, list in lists do
+		if #list > deepest then
+			deepest = #list
+		end
+	end
+	for slot = 1, deepest do
+		for _, list in lists do
+			local item = list[slot]
+			if item and not seen[item.id] then
+				seen[item.id] = true
+				table.insert(union, item)
+				if #union >= limit then
+					return union
+				end
+			end
+		end
+	end
+	for _, item in recent do
+		if #union >= limit then
+			break
+		end
+		if not seen[item.id] then
+			seen[item.id] = true
+			table.insert(union, item)
+		end
+	end
+	return union
+end
+
+-- Bounded candidates for one batch. Each unit independently ranks its own
+-- candidates (thread relation, exact entities, same chat, participants as a
+-- weak signal), active and settled keep separate quotas, and only the union of
+-- cards is shared. `allowed_by_unit` freezes the strong candidates each unit
+-- may cite; a topic matched only by another unit is descriptive, not a target.
+-- Returns the snapshot the router must still match when its answer comes back.
+function cluster.recall(model: any, units: { any }, cfg: any): any
+	local settings = if type(cfg) == "table" and type(cfg.settings) == "table" then cfg.settings else {}
+	local history_days = tonumber(settings.topic_history_days) or 14
+	local now = (type(cfg) == "table" and type(cfg.now) == "number") and cfg.now or os.time()
+	local cutoff = now - history_days * 86400
+	local active_items, settled_items = {}, {}
 	local function recent(a: any, b: any): boolean
 		if a.recency ~= b.recency then
 			return a.recency > b.recency
 		end
 		return a.id < b.id
 	end
-	table.sort(strong, order)
-	table.sort(weak, recent)
-	local out = {}
-	for _, item in strong do
-		if #out >= limit then
-			return out
-		end
-		table.insert(out, item)
-	end
-	for _, item in weak do
-		if #out >= limit then
-			return out
-		end
-		table.insert(out, item)
-	end
-	return out
-end
-
--- Bounded candidates for one batch: strong links first, recent topics fill the
--- rest, settled topics only within the configured history window. Returns the
--- snapshot the router must still match when its answer comes back.
-function cluster.recall(model: any, units: { any }, cfg: any): any
-	local chats: { [string]: boolean }, entities: { [string]: boolean }, participants: { [string]: boolean } = {}, {}, {}
-	for _, unit in units or {} do
-		chats[unit.chat_id] = true
-		for _, entity in unit.entities or {} do
-			entities[string.lower(tostring(entity))] = true
-		end
-		for _, id in unit.participant_ids or {} do
-			participants[tostring(id)] = true
-		end
-	end
-	local settings = if type(cfg) == "table" and type(cfg.settings) == "table" then cfg.settings else {}
-	local history_days = tonumber(settings.topic_history_days) or 14
-	local now = (type(cfg) == "table" and type(cfg.now) == "number") and cfg.now or os.time()
-	local cutoff = now - history_days * 86400
-	local active, settled = {}, {}
 	for _, topic in model.topics or {} do
 		if cluster.allowed_topic(cfg, topic) then
 			local kind: string? = nil
@@ -335,46 +415,83 @@ function cluster.recall(model: any, units: { any }, cfg: any): any
 				kind = "active"
 			end
 			if kind then
-				local score = 0
-				for chat_id in topic.buckets or {} do
-					if chats[chat_id] then
-						score += 1000
-						break
-					end
-				end
-				local hits = 0
-				for _, entity in (if type(topic.signals) == "table" and type(topic.signals.entities) == "table" then topic.signals.entities else {}) do
-					if entities[string.lower(tostring(entity))] then
-						hits += 1
-					end
-				end
-				score += math.min(hits, 5) * 100
-				hits = 0
-				for _, id in (if type(topic.signals) == "table" and type(topic.signals.participant_ids) == "table" then topic.signals.participant_ids else {}) do
-					if participants[tostring(id)] then
-						hits += 1
-					end
-				end
-				score += math.min(hits, 5) * 25
-				local item = { id = topic.id, score = score, recency = recency(topic), topic = topic }
+				local item = { id = topic.id, recency = recency(topic), topic = topic }
 				if kind == "settled" then
-					table.insert(settled, item)
+					table.insert(settled_items, item)
 				else
-					table.insert(active, item)
+					table.insert(active_items, item)
 				end
 			end
 		end
 	end
-	local active_ranked = take_ranked(active, MAX_ACTIVE)
-	local settled_ranked = take_ranked(settled, MAX_SETTLED)
+	table.sort(active_items, recent)
+	table.sort(settled_items, recent)
+
+	local unit_list = units or {}
+	local active_lists: { { any } } = {}
+	local settled_lists: { { any } } = {}
+	local allowed_by_unit: { [string]: { [string]: boolean } } = {}
+	for _, unit in unit_list do
+		local entities: { [string]: boolean } = {}
+		for _, entity in unit.entities or {} do
+			entities[string.lower(tostring(entity))] = true
+		end
+		local participants: { [string]: boolean } = {}
+		for _, id in unit.participant_ids or {} do
+			participants[tostring(id)] = true
+		end
+		local function shortlist(items: { any }, limit: number): { any }
+			local picked = {}
+			for _, item in items do
+				local match = unit_match(item.topic, unit, entities, participants)
+				if match.strong or match.participants > 0 then
+					table.insert(picked, { id = item.id, recency = item.recency, topic = item.topic, match = match })
+				end
+			end
+			table.sort(picked, unit_rank)
+			while #picked > limit do
+				table.remove(picked)
+			end
+			return picked
+		end
+		table.insert(active_lists, shortlist(active_items, MAX_UNIT_ACTIVE))
+		table.insert(settled_lists, shortlist(settled_items, MAX_UNIT_SETTLED))
+		allowed_by_unit[unit.cluster_id] = {}
+	end
+
+	local active_union = assemble_union(active_lists, MAX_ACTIVE, active_items)
+	local settled_union = assemble_union(settled_lists, MAX_SETTLED, settled_items)
+	local active_ids, settled_ids = {}, {}
+	for _, item in active_union do
+		active_ids[item.id] = true
+	end
+	for _, item in settled_union do
+		settled_ids[item.id] = true
+	end
+	-- Only a strong candidate that actually made it into the shared cards may be
+	-- cited. A dropped card must not stay silently attachable.
+	for index, unit in unit_list do
+		local allowed = allowed_by_unit[unit.cluster_id]
+		for _, item in active_lists[index] do
+			if item.match.strong and active_ids[item.id] then
+				allowed[item.id] = true
+			end
+		end
+		for _, item in settled_lists[index] do
+			if item.match.strong and settled_ids[item.id] then
+				allowed[item.id] = true
+			end
+		end
+	end
+
 	local active_cards, settled_cards, snapshot = {}, {}, {}
 	local ids: { [string]: boolean } = {}
-	for _, item in active_ranked do
+	for _, item in active_union do
 		table.insert(active_cards, card_of(item.topic, "active"))
 		snapshot[item.id] = { context_epoch = item.topic.context_epoch or 0, disposition = item.topic.disposition }
 		ids[item.id] = true
 	end
-	for _, item in settled_ranked do
+	for _, item in settled_union do
 		table.insert(settled_cards, card_of(item.topic, "settled"))
 		snapshot[item.id] = { context_epoch = item.topic.context_epoch or 0, disposition = item.topic.disposition }
 		ids[item.id] = true
@@ -391,12 +508,21 @@ function cluster.recall(model: any, units: { any }, cfg: any): any
 		settled = settled_cards,
 		snapshot = snapshot,
 		constraints = { pairs = pairs_list },
+		allowed_by_unit = allowed_by_unit,
 	}
+end
+
+-- True when a unit's persisted marker targets exactly its current frozen input,
+-- i.e. the unit still owes an independent solo attempt for this body.
+local function retry_marked(failures: any, unit: any): boolean
+	local f = failures[unit.cluster_id]
+	return type(f) == "table" and type(f.frozen_key) == "string"
+		and f.frozen_key == chunker.frozen_key(unit.messages)
 end
 
 -- Builds one bounded Topicizer batch plus the deterministic local routes that
 -- must be consumed first. Never mutates the model.
-function cluster.next(model: any, cfg: any): any
+function cluster.next(model: any, cfg: any, opts: { max_units: number? }?): any
 	cfg = cfg or model.cfg or {}
 	local units = chunker.units(model.pending_clusters)
 	if #units == 0 then
@@ -411,19 +537,19 @@ function cluster.next(model: any, cfg: any): any
 	local drop: { string } = {}
 	local generation = model.cluster_gen or 0
 	for _, unit in units do
-		local target = overrides[unit.chat_id .. ":" .. unit.root_id]
+		local target = unit.pinned_topic_id or overrides[unit.chat_id .. ":" .. unit.root_id]
 		local route_topic = target and find_topic(model, target)
+		local target_ok = route_topic ~= nil and (locally_eligible(cfg, route_topic) or (unit.correction_id ~= nil and is_revivable(route_topic) and not cluster.protected(route_topic) and route_topic.hidden ~= true))
 		if cluster.hidden(cfg, unit.chat_id, unit.chat_name) then
 			table.insert(drop, unit.cluster_id)
-		elseif route_topic and locally_eligible(cfg, route_topic) then
-			-- A human split/merge pins the target. Manual-only chats stay local
-			-- and evidence-only for privacy; other pinned units still go to the
-			-- isolated observer (target frozen) so their changes are not lost.
+		elseif target_ok and route_topic then
+			-- A human split/merge, committed hot-thread prefix, or manual correction
+			-- pins the target. Manual-only chats stay local and evidence-only.
 			if cluster.manual(cfg, unit.chat_id) or not cluster.allowed_topic(cfg, route_topic) then
 				table.insert(local_units, unit)
 				table.insert(local_routes, { cluster_id = unit.cluster_id, action = "attach", topic_id = target })
 			else
-				pinned[unit.cluster_id] = target
+				pinned[unit.cluster_id] = target :: string
 				table.insert(model_units, unit)
 			end
 		elseif cluster.manual(cfg, unit.chat_id) then
@@ -447,17 +573,50 @@ function cluster.next(model: any, cfg: any): any
 		local_routes = local_routes,
 		drop = drop,
 	}
-	local batches = chunker.batches(model_units)
-	local batch_units = batches[1]
+	local limits: { max_messages: number?, max_chars: number?, max_units: number? }? = if opts and opts.max_units then { max_units = opts.max_units } else nil
+	-- Oldest ready unit chooses the lane, not the first failure anywhere in
+	-- the queue. Compact this local pool in place; a marked unit never joins
+	-- an ordinary batch, even when the batch has room.
+	local failures: { [string]: any }? = model.unit_failures
+	local head = model_units[1]
+	local batch_units: { any }? = nil
+	if head ~= nil then
+		if failures and retry_marked(failures, head) then
+			batch_units = { head }
+		else
+			if failures and next(failures) then
+				local kept = 1
+				for i = 2, #model_units do
+					local unit = model_units[i]
+					if not retry_marked(failures, unit) then
+						kept += 1
+						if kept ~= i then model_units[kept] = unit end
+					end
+				end
+				for i = #model_units, kept + 1, -1 do model_units[i] = nil end
+			end
+			batch_units = chunker.batches(model_units, limits)[1]
+		end
+	end
 	if batch_units and #batch_units > 0 then
 		local recalled = cluster.recall(model, batch_units, cfg)
 		-- A pinned target must be visible to the router (with its current
 		-- progress) and frozen in the snapshot even when recall ranked it out.
 		local forced: { [string]: string } = {}
+		local frozen_keys: { [string]: string } = {}
+		local allowed_by_unit = recalled.allowed_by_unit
 		for _, unit in batch_units do
+			frozen_keys[unit.cluster_id] = chunker.frozen_key(unit.messages)
 			local id = pinned[unit.cluster_id]
 			if id then
 				forced[unit.cluster_id] = id
+				local allowed = allowed_by_unit[unit.cluster_id]
+				if not allowed then
+					allowed = {}
+					allowed_by_unit[unit.cluster_id] = allowed
+				end
+				-- A human pin is citable by this unit even when recall ranked it out.
+				allowed[id] = true
 				if not recalled.snapshot[id] then
 					local topic = find_topic(model, id)
 					if topic then
@@ -469,6 +628,7 @@ function cluster.next(model: any, cfg: any): any
 		end
 		plan.batch = {
 			gen = generation,
+			now = if type(cfg) == "table" and type(cfg.now) == "number" then cfg.now else nil,
 			me = model.me,
 			units = batch_units,
 			active = recalled.active,
@@ -476,6 +636,8 @@ function cluster.next(model: any, cfg: any): any
 			constraints = recalled.constraints,
 			snapshot = recalled.snapshot,
 			forced = forced,
+			frozen_keys = frozen_keys,
+			allowed_by_unit = allowed_by_unit,
 		}
 	end
 	if #local_routes == 0 and not plan.batch and #drop == 0 then
@@ -574,6 +736,32 @@ local function related_allowed(request: any): ({ [string]: boolean }?, boolean)
 		return allowed, true
 	end
 	return nil, false
+end
+
+-- The frozen candidate allowset for one unit. Absent means a legacy request
+-- that never carried per-unit candidates; present but empty denies every
+-- attach, so weak or foreign candidates can never be reached by fallback.
+local function allowed_set(request: any, cid: string): { [string]: boolean }?
+	if type(request.allowed_by_unit) ~= "table" then
+		return nil
+	end
+	local set = request.allowed_by_unit[cid]
+	return if type(set) == "table" then set else {}
+end
+
+-- Scope the shared settled allowlist down to this unit's own candidates.
+local function related_scope(request: any, cid: string, allowed: any, strict: boolean): (any, boolean)
+	local candidates = allowed_set(request, cid)
+	if not candidates then
+		return allowed, strict
+	end
+	local scoped: { [string]: boolean } = {}
+	for id, value in allowed or {} do
+		if candidates[id] then
+			scoped[id] = value
+		end
+	end
+	return scoped, true
 end
 
 -- True only when source time `a` is strictly later than `b`.
@@ -826,7 +1014,8 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 			if not entities then
 				return fail("实体格式无效")
 			end
-			local related = related_topics(model, cfg, route.related_topic_ids, route.related_reason, allowed_related, strict_related)
+			local unit_related_allowed, unit_related_strict = related_scope(request, route.cluster_id, allowed_related, strict_related)
+			local related = related_topics(model, cfg, route.related_topic_ids, route.related_reason, unit_related_allowed, unit_related_strict)
 			if not related then
 				return fail("关联历史 Topic 无效")
 			end
@@ -856,6 +1045,10 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 			else
 				if type(topic_id) ~= "string" then
 					return fail("目标格式无效")
+				end
+				local unit_allowed = allowed_set(request, route.cluster_id)
+				if unit_allowed and not unit_allowed[topic_id] then
+					return fail("目标不在该单元允许的候选集中")
 				end
 				local topic = find_topic(model, topic_id)
 				if not topic then
@@ -992,6 +1185,726 @@ function cluster.apply(model: any, request: any, routes: any, opts: any): any
 	return result
 end
 
+local MAX_CONTENT_FAILURES = 3
+local READONLY_CONTEXT_LIMIT = 3
+
+-- Classifies a Topicizer error into `auth`, `service` (transport/timeout/429/5xx)
+-- or `content` (unparseable/schema/citation). Only content failures may split a
+-- batch or count toward single-unit quarantine.
+function cluster.classify_error(err: any, explicit_kind: string?): "auth" | "service" | "content"
+	if explicit_kind == "auth" or explicit_kind == "service" or explicit_kind == "content" then
+		return explicit_kind
+	end
+	local msg = string.lower(tostring(err or ""))
+	if string.find(msg, "401", 1, true) or string.find(msg, "403", 1, true)
+		or string.find(msg, "unauthorized", 1, true) or string.find(msg, "api key", 1, true)
+		or string.find(msg, "认证", 1, true) or string.find(msg, "凭证", 1, true) then
+		return "auth"
+	end
+	if string.find(msg, "429", 1, true) or string.find(msg, "rate limit", 1, true)
+		or string.match(msg, "%f[%d]5%d%d%f[%D]") ~= nil
+		or string.find(msg, "timeout", 1, true) or string.find(msg, "timed out", 1, true)
+		or string.find(msg, "超时", 1, true) or string.find(msg, "econn", 1, true)
+		or string.find(msg, "network", 1, true) or string.find(msg, "网络", 1, true) then
+		return "service"
+	end
+	return "content"
+end
+
+-- Helper: checks whether current pending messages still match the frozen prefix.
+-- Returns: status ("exact" | "prefix" | "stale"), trailing_messages
+local function check_frozen_prefix(unit: any, current_cluster: any, frozen_key: string): (string, { any }?)
+	if type(current_cluster) ~= "table" or type(current_cluster.messages) ~= "table" then
+		return "stale", nil
+	end
+	local current_units = chunker.units({ [unit.cluster_id] = current_cluster })
+	local current_unit = current_units[1]
+	if not current_unit then
+		return "stale", nil
+	end
+	local current_messages = current_unit.messages
+	local frozen_count = #unit.messages
+	if #current_messages < frozen_count then
+		return "stale", nil
+	end
+	local prefix: { any } = {}
+	for i = 1, frozen_count do
+		table.insert(prefix, current_messages[i])
+	end
+	if chunker.frozen_key(prefix) ~= frozen_key then
+		return "stale", nil
+	end
+	if #current_messages == frozen_count then
+		return "exact", nil
+	end
+	local trailing: { any } = {}
+	for i = frozen_count + 1, #current_messages do
+		table.insert(trailing, current_messages[i])
+	end
+	return "prefix", trailing
+end
+
+-- Preserve the original plan for every still-authorized, unedited prefix.
+-- An expired unit stays pending for a later normal plan; it is not a failed
+-- model attempt. Never re-recall candidates or splice new replies into a retry.
+function cluster.retry_batch(model: any, batch: any): any
+	if batch.me ~= model.me then return nil end
+	local revoked: { [string]: boolean }? = nil
+	for id, frozen in batch.snapshot do
+		local target = find_topic(model, id)
+		if not target or not cluster.allowed_topic(model.cfg, target)
+			or (target.context_epoch or 0) ~= frozen.context_epoch or target.disposition ~= frozen.disposition then
+			revoked = revoked or {}
+			revoked[id] = true
+		end
+	end
+	local retry = table.clone(batch)
+	local function eligible(unit: any): boolean
+		local cid = unit.cluster_id
+		if revoked then
+			for id in batch.allowed_by_unit[cid] do
+				if revoked[id] then return false end
+			end
+		end
+		local source = model.pending_clusters[cid]
+		return source ~= nil and source.chat_id == unit.chat_id and source.pinned_topic_id == unit.pinned_topic_id
+			and source.correction_id == unit.correction_id
+			and not cluster.hidden(model.cfg, source.chat_id, source.chat_name) and not cluster.manual(model.cfg, source.chat_id)
+			and check_frozen_prefix(unit, source, batch.frozen_keys[cid]) ~= "stale"
+	end
+	for i, unit in batch.units do
+		if not eligible(unit) then
+			if retry.units == batch.units then
+				retry.units = table.move(batch.units, 1, i - 1, 1, {})
+				retry.allowed_by_unit = table.clone(batch.allowed_by_unit)
+				retry.frozen_keys = table.clone(batch.frozen_keys)
+				retry.forced = table.clone(batch.forced)
+			end
+			local cid = unit.cluster_id
+			retry.allowed_by_unit[cid], retry.frozen_keys[cid], retry.forced[cid] = nil, nil, nil
+		elseif retry.units ~= batch.units then
+			table.insert(retry.units, unit)
+		end
+	end
+	if #retry.units == 0 then return nil end
+	if revoked then
+		-- Descriptive cards and constraint reasons are shared prompt text. Do
+		-- not disclose a revoked candidate even to units that cannot cite it.
+		retry.snapshot = table.clone(batch.snapshot)
+		for id in revoked do retry.snapshot[id] = nil end
+		for _, pool in {"active", "settled"} do
+			retry[pool] = {}
+			for _, card in batch[pool] do
+				if not revoked[card.id] then table.insert(retry[pool], card) end
+			end
+		end
+		retry.constraints = {pairs = {}}
+		for _, pair in batch.constraints.pairs do
+			if not revoked[pair.a] and not revoked[pair.b] then table.insert(retry.constraints.pairs, pair) end
+		end
+	end
+	return retry
+end
+
+local function trailing_context(messages: { any }): { any }
+	local out: { any } = {}
+	local from = math.max(1, #messages - READONLY_CONTEXT_LIMIT + 1)
+	for i = from, #messages do
+		table.insert(out, table.clone(messages[i]))
+	end
+	return out
+end
+
+local function record_single_unit_failure(model: any, unit: any, frozen_key: string, reason: string, now: number): any?
+	-- A failed answer is not a verdict on an edited input or new replies. Drop
+	-- any stale marker so a changed input starts from a clean slate.
+	local current = model.pending_clusters and model.pending_clusters[unit.cluster_id]
+	if check_frozen_prefix(unit, current, frozen_key) ~= "exact" then
+		if model.unit_failures then model.unit_failures[unit.cluster_id] = nil end
+		return nil
+	end
+	model.unit_failures = model.unit_failures or {}
+	local prev = model.unit_failures[unit.cluster_id]
+	local count = if prev and prev.frozen_key == frozen_key then (prev.count or 0) + 1 else 1
+	if count >= MAX_CONTENT_FAILURES then
+		model.unit_failures[unit.cluster_id] = nil
+		model.quarantined = model.quarantined or {}
+		local stored_cluster = current
+		local entry = {
+			id = unit.cluster_id,
+			unit = stored_cluster,
+			reason = reason,
+			failures = count,
+			failed_at = now,
+			frozen_key = frozen_key,
+			topic_id = unit.pinned_topic_id,
+		}
+		model.quarantined[unit.cluster_id] = entry
+		if model.pending_clusters then
+			model.pending_clusters[unit.cluster_id] = nil
+		end
+		return entry
+	end
+	model.unit_failures[unit.cluster_id] = { frozen_key = frozen_key, count = count, reason = reason }
+	return nil
+end
+
+-- A content failure in a multi-unit answer is not yet a verdict: the model was
+-- not asked about that unit in isolation, so the attempt must not consume its
+-- failure budget. Record a durable zero-count marker instead; the next plan
+-- sends exactly that unit alone, and only that independent attempt increments.
+-- An existing count for the same frozen input is preserved; a changed input
+-- starts over. Sibling success never clears another unit's marker.
+local function mark_solo_retry(model: any, unit: any, frozen_key: string, reason: string): boolean
+	local current = model.pending_clusters and model.pending_clusters[unit.cluster_id]
+	if check_frozen_prefix(unit, current, frozen_key) ~= "exact" then return false end
+	model.unit_failures = model.unit_failures or {}
+	local prev = model.unit_failures[unit.cluster_id]
+	local count = if prev and prev.frozen_key == frozen_key then (prev.count or 0) else 0
+	model.unit_failures[unit.cluster_id] = { frozen_key = frozen_key, count = count, reason = reason }
+	return true
+end
+
+-- Per-unit partial commit for P0 observation:
+-- 1. Unrelated valid units commit even when another unit fails validation.
+-- 2. Hot-thread growth with an intact frozen prefix commits the prefix and
+--    leaves new replies as a successor unit with up to 3 read-only context msgs.
+-- 3. `temp_id` creators commit first; creator failure only blocks dependents
+--    (dependents do not accumulate content errors for a creator's failure).
+-- 4. A multi-unit content error only marks the unit for a solo retry (count 0).
+--    Only an independent single-unit attempt on the same frozen input counts,
+--    and 3 such failures quarantine it.
+-- 5. Dormant/observation-stopped topics can be revived with their original ID.
+function cluster.apply_partial(model: any, request: any, routes: any, opts: any): any
+	if type(model) ~= "table" or type(request) ~= "table" then
+		return fail("输入无效")
+	end
+	local options = opts or {}
+	local cfg = options.cfg or request.cfg or model.cfg or {}
+	local now: number = if type(options.now) == "number" then options.now
+		elseif type(cfg) == "table" and type(cfg.now) == "number" then cfg.now else os.time()
+	local mode = options.mode or "model"
+	if (model.cluster_gen or 0) ~= request.gen then
+		return fail("聚类代号已变化")
+	end
+	local dispatched: { [string]: any } = {}
+	local frozen_keys: { [string]: string } = {}
+	local unit_count = 0
+	for _, unit in request.units or {} do
+		if type(unit) ~= "table" or type(unit.cluster_id) ~= "string" then
+			return fail("聚类输入无效")
+		end
+		if dispatched[unit.cluster_id] then
+			return fail("聚类输入重复")
+		end
+		dispatched[unit.cluster_id] = unit
+		frozen_keys[unit.cluster_id] = (request.frozen_keys and request.frozen_keys[unit.cluster_id])
+			or chunker.frozen_key(unit.messages or {})
+		unit_count += 1
+	end
+	if unit_count == 0 then
+		return fail("空批次")
+	end
+	if type(routes) ~= "table" then
+		return fail("路由格式无效")
+	end
+
+	local snapshot = if type(request.snapshot) == "table" then request.snapshot else {}
+	local forced = if type(request.forced) == "table" then request.forced else {}
+	local allowed_related, strict_related = related_allowed(request)
+	local presented_mode = request.presented_mode
+
+	local failed: { [string]: { reason: string, kind: string } } = {}
+	local route_by_id: { [string]: any } = {}
+	local route_order: { string } = {}
+	local duplicate_ids: { [string]: boolean } = {}
+	for _, route in routes do
+		if type(route) == "table" and type(route.cluster_id) == "string" and dispatched[route.cluster_id] then
+			if route_by_id[route.cluster_id] then
+				duplicate_ids[route.cluster_id] = true
+			else
+				route_by_id[route.cluster_id] = route
+				table.insert(route_order, route.cluster_id)
+			end
+		end
+	end
+
+	-- Phase 1: Validate each unit's freshness and route independently.
+	local unit_state: { [string]: { status: string, trailing: { any }? } } = {}
+	local valid_plans: { [string]: any } = {}
+	local temp_creators: { [string]: string } = {} -- temp_id -> cluster_id
+	local dup_temps: { [string]: boolean } = {}
+	local seen_order: { [string]: number } = {}
+
+	for idx, cid in route_order do
+		seen_order[cid] = idx
+	end
+
+	for cid, unit in dispatched do
+		local pending_cluster = model.pending_clusters and model.pending_clusters[cid]
+		if cluster.hidden(cfg, unit.chat_id, unit.chat_name) then
+			failed[cid] = { reason = "会话已被隐藏", kind = "stale" }
+			continue
+		end
+		if mode == "model" and cluster.manual(cfg, unit.chat_id) then
+			failed[cid] = { reason = "会话不交给模型", kind = "stale" }
+			continue
+		end
+		local fstatus, trailing = check_frozen_prefix(unit, pending_cluster, frozen_keys[cid])
+		if fstatus == "stale" then
+			failed[cid] = { reason = "冻结消息已变化", kind = "stale" }
+			continue
+		end
+		unit_state[cid] = { status = fstatus, trailing = trailing }
+		if duplicate_ids[cid] then
+			failed[cid] = { reason = "聚类被分配多次", kind = "content" }
+			continue
+		end
+		local route = route_by_id[cid]
+		if not route then
+			failed[cid] = { reason = "聚类未分配", kind = "content" }
+			continue
+		end
+		local action = route.action
+		if action ~= "attach" and action ~= "create" and action ~= "noise" then
+			failed[cid] = { reason = "未知路由动作", kind = "content" }
+			continue
+		end
+		local forced_id = forced[cid]
+		local presented: { [string]: boolean }? = nil
+		if mode == "model" and presented_mode ~= nil then
+			presented = {}
+			for _, message in prompt_messages(unit, presented_mode == "compact") do
+				(presented :: { [string]: boolean })[message.id] = true
+			end
+		end
+		local progress, progress_error = parse_progress(route.progress, unit, presented)
+		if not progress then
+			failed[cid] = { reason = progress_error or "进展格式无效", kind = "content" }
+			continue
+		end
+		if mode == "model" and presented_mode ~= nil and route.progress == nil then
+			failed[cid] = { reason = "聚类结果缺少进展判断", kind = "content" }
+			continue
+		end
+		if action == "noise" and not forced_id and #progress > 0 then
+			failed[cid] = { reason = "忽略路由不能记录进展", kind = "content" }
+			continue
+		end
+		if mode == "local" and #progress > 0 then
+			failed[cid] = { reason = "本地路由不能记录进展", kind = "content" }
+			continue
+		end
+
+		local item: any = { unit = unit, action = action, progress = progress, cid = cid,
+			explicit_unchanged = route.progress == "unchanged" }
+		-- Forced / locked-target validation (corrections or pinned threads).
+		if forced_id then
+			local pin = find_topic(model, forced_id)
+			local pin_ok = pin ~= nil and (is_active(pin) or (unit.correction_id ~= nil and is_revivable(pin)))
+			if not pin or not pin_ok or not cluster.allowed_topic(cfg, pin) then
+				failed[cid] = { reason = "强制路由目标已不可用", kind = "stale" }
+				continue
+			end
+			local pin_snap = snapshot[forced_id]
+			if not pin_snap or (pin.context_epoch or 0) ~= (pin_snap.context_epoch or 0) or pin.disposition ~= pin_snap.disposition then
+				failed[cid] = { reason = "强制路由目标已变化", kind = "stale" }
+				continue
+			end
+			if unit.correction_id ~= nil then
+				-- Manual correction re-eval: MUST attach to forced_id, never noise/create/other.
+				if action ~= "attach" or route.topic_id ~= forced_id then
+					failed[cid] = { reason = "人工纠正重评不能改变目标或判为忽略", kind = "content" }
+					continue
+				end
+				-- A second correction supersedes the first. Its receipt is no longer
+				-- pending and the target's pending map no longer names it, so a late
+				-- batch for the old correction must not append progress or a mark.
+				local rec = nil
+				for _, entry in model.corrections or {} do
+					if entry.id == unit.correction_id then rec = entry; break end
+				end
+				if not rec or rec.reeval_status ~= "pending" or rec.target_topic_id ~= forced_id
+					or not pin.pending_reeval or pin.pending_reeval[unit.correction_id] == nil then
+					failed[cid] = { reason = "纠正已失效或目标已改变", kind = "stale" }
+					continue
+				end
+			end
+			item.action = "attach"
+			item.topic_id = forced_id
+		elseif action == "noise" then
+			if mode == "local" then
+				failed[cid] = { reason = "本地路由不能忽略消息", kind = "content" }
+				continue
+			end
+			if route.topic_id ~= nil or route.temp_id ~= nil then
+				failed[cid] = { reason = "忽略路由不能指定目标", kind = "content" }
+				continue
+			end
+		elseif action == "create" then
+			local temp_id = route.temp_id
+			if type(temp_id) ~= "string" or temp_id == "" or not string.match(temp_id, "^[%w_%-]+$") or find_topic(model, temp_id) then
+				failed[cid] = { reason = "临时编号无效", kind = "content" }
+				continue
+			end
+			if temp_creators[temp_id] then
+				dup_temps[temp_id] = true
+				failed[cid] = { reason = "临时编号重复", kind = "content" }
+				local owner = temp_creators[temp_id]
+				failed[owner] = { reason = "临时编号重复", kind = "content" }
+				valid_plans[owner] = nil
+				continue
+			end
+			-- Register creator before validating title/entities so dependents see
+			-- a failed creator as `blocked` rather than an unknown temp_id error.
+			temp_creators[temp_id] = cid
+			local title = if type(route.title) == "string" then trim(route.title) else ""
+			if title == "" or #title > MAX_TITLE then
+				failed[cid] = { reason = "标题无效", kind = "content" }
+				continue
+			end
+			local entities = sanitize_entities(route.entities)
+			if not entities then
+				failed[cid] = { reason = "实体格式无效", kind = "content" }
+				continue
+			end
+			local unit_related_allowed, unit_related_strict = related_scope(request, cid, allowed_related, strict_related)
+			local related = related_topics(model, cfg, route.related_topic_ids, route.related_reason, unit_related_allowed, unit_related_strict)
+			if not related then
+				failed[cid] = { reason = "关联历史 Topic 无效", kind = "content" }
+				continue
+			end
+			item.temp_id = temp_id
+			item.title = title
+			item.summary = clip(if type(route.summary_seed) == "string" then route.summary_seed else "", MAX_SUMMARY)
+			item.entities = entities
+			item.related = related
+		elseif action == "attach" then
+			if route.topic_id ~= nil and route.temp_id ~= nil then
+				failed[cid] = { reason = "目标不唯一", kind = "content" }
+				continue
+			end
+			if route.topic_id == nil and route.temp_id == nil then
+				failed[cid] = { reason = "缺少目标", kind = "content" }
+				continue
+			end
+			if route.temp_id ~= nil then
+				item.temp_id = route.temp_id
+			else
+				local topic_id = route.topic_id
+				if type(topic_id) ~= "string" then
+					failed[cid] = { reason = "目标格式无效", kind = "content" }
+					continue
+				end
+				-- Per-unit allowed_topic_ids guard frozen with the batch. An empty
+				-- set denies attaches; a foreign exclusive candidate is rejected.
+				local allowed_unit = allowed_set(request, cid)
+				if allowed_unit and not allowed_unit[topic_id] then
+					failed[cid] = { reason = "目标不在该单元允许的候选集中", kind = "content" }
+					continue
+				end
+				local target_topic = find_topic(model, topic_id)
+				if not target_topic then
+					failed[cid] = { reason = "目标 Topic 不存在", kind = if snapshot[topic_id] then "stale" else "content" }
+					continue
+				end
+				if cluster.protected(target_topic) then
+					failed[cid] = { reason = "机器人 Topic 受保护", kind = "content" }
+					continue
+				end
+				if mode == "model" then
+					if not cluster.allowed_topic(cfg, target_topic) or (not is_active(target_topic) and not is_revivable(target_topic)) then
+						failed[cid] = { reason = "目标 Topic 已不可用", kind = "stale" }
+						continue
+					end
+					local frozen_snap = snapshot[topic_id]
+					if not frozen_snap then
+						failed[cid] = { reason = "目标不在候选快照", kind = "content" }
+						continue
+					end
+					if (target_topic.context_epoch or 0) ~= (frozen_snap.context_epoch or 0)
+						or target_topic.disposition ~= frozen_snap.disposition then
+						failed[cid] = { reason = "目标 Topic 已变化", kind = "stale" }
+						continue
+					end
+				end
+				item.topic_id = topic_id
+			end
+		end
+		valid_plans[cid] = item
+	end
+
+	-- Phase 2: Resolve temp_id dependencies. Creators must precede dependents;
+	-- creator failures block dependents without counting as dependent content errors.
+	local blocked: { [string]: string } = {}
+	for cid, item in valid_plans do
+		if item.action == "attach" and item.temp_id ~= nil then
+			local tid = item.temp_id
+			if type(tid) ~= "string" or dup_temps[tid] then
+				failed[cid] = { reason = "临时目标无效", kind = "content" }
+				valid_plans[cid] = nil
+			else
+				local creator_cid = temp_creators[tid]
+				if not creator_cid then
+					failed[cid] = { reason = "引用了未知临时 Topic", kind = "content" }
+					valid_plans[cid] = nil
+				elseif not valid_plans[creator_cid] then
+					-- Creator failed: block dependent without penalizing it.
+					blocked[cid] = "创建者失败"
+					valid_plans[cid] = nil
+				elseif (seen_order[creator_cid] or 0) >= (seen_order[cid] or 0) then
+					failed[cid] = { reason = "引用了尚未创建的 Topic", kind = "content" }
+					valid_plans[cid] = nil
+				end
+			end
+		end
+	end
+
+	-- Phase 3: Commit valid creators first, then valid attaches & noise.
+	local created_map: { [string]: any } = {}
+	local stars = star_ids(cfg)
+	local result: any = {
+		ok = false,
+		committed = {},
+		failed = {},
+		blocked = blocked,
+		quarantined = {},
+		recorded = {},
+		created = {},
+		attached = {},
+		noise = 0,
+		noise_items = {},
+		hints = 0,
+	}
+	local progress_targets: { [string]: any } = {}
+	local progress_order: { string } = {}
+	local function queue_progress(target: any, entries: any)
+		if not target or type(entries) ~= "table" or #entries == 0 then return end
+		local key = target.id
+		local queued = progress_targets[key]
+		if not queued then
+			queued = { topic = target, entries = {} }
+			progress_targets[key] = queued
+			table.insert(progress_order, key)
+		end
+		for _, entry in entries do table.insert(queued.entries, entry) end
+	end
+
+	local function finalize_pending(cid: string, unit: any, target_id: string?)
+		local state = unit_state[cid]
+		if model.unit_failures then
+			model.unit_failures[cid] = nil
+		end
+		if state and state.status == "prefix" and state.trailing and #state.trailing > 0 then
+			-- Keep successor replies in pending_clusters with trailing read-only context.
+			local prev_cluster = model.pending_clusters[cid]
+			local trailing_msgs = state.trailing
+			local mention = false
+			for _, msg in trailing_msgs do
+				if msg.mention then mention = true end
+			end
+			model.pending_clusters[cid] = {
+				cluster_id = cid,
+				chat_id = unit.chat_id,
+				chat_name = unit.chat_name,
+				chat_type = unit.chat_type,
+				messages = trailing_msgs,
+				entities = if prev_cluster and prev_cluster.entities then table.clone(prev_cluster.entities) else {},
+				root_id = unit.root_id,
+				mention = mention,
+				generation = if prev_cluster then (prev_cluster.generation or 0) + 1 else 1,
+				readonly_context = trailing_context(unit.messages),
+				pinned_topic_id = target_id, -- nil when prefix was noise!
+			}
+		else
+			model.pending_clusters[cid] = nil
+		end
+	end
+
+	local function mark_correction_done(unit: any, target: any)
+		if not unit.correction_id then return end
+		for _, rec in model.corrections or {} do
+			if rec.id == unit.correction_id and rec.reeval_status == "pending" and rec.target_topic_id == target.id then
+				rec.reeval_status = "done"
+				rec.reeval_error = nil
+				break
+			end
+		end
+		if target and target.pending_reeval and target.pending_reeval[unit.correction_id] ~= nil then
+			target.pending_reeval[unit.correction_id] = nil
+			if next(target.pending_reeval) == nil then
+				target.pending_reeval = nil
+			end
+		end
+	end
+
+	-- Only a route that explicitly said "unchanged" leaves a durable checked
+	-- marker. Absence of a progress citation is never treated as a verdict.
+	local function mark_checked(target: any, unit: any, at: number)
+		local list = target.checked or {}
+		target.checked = list
+		local known: { [string]: boolean } = {}
+		for _, entry in list do known[entry.id] = true end
+		for _, message in unit.messages do
+			if message.id and not known[message.id] then
+				known[message.id] = true
+				table.insert(list, {
+					id = message.id,
+					chat_id = unit.chat_id,
+					chat_name = unit.chat_name,
+					time = message.time,
+					link = message.link,
+					sender_name = message.sender_name,
+					judged_at = at,
+				})
+			end
+		end
+		while #list > 200 do table.remove(list, 1) end
+	end
+
+	local function clear_checked(target: any, unit: any)
+		if not target.checked then return end
+		local drop: { [string]: boolean } = {}
+		for _, message in unit.messages do
+			if message.id then drop[message.id] = true end
+		end
+		local kept: { any } = {}
+		for _, entry in target.checked do
+			if not drop[entry.id] then table.insert(kept, entry) end
+		end
+		target.checked = if #kept > 0 then kept else nil
+	end
+
+	-- 3a. Creators
+	for _, cid in route_order do
+		local item = valid_plans[cid]
+		if item and item.action == "create" then
+			local unit = item.unit
+			local seed = {
+				title = item.title, summary = item.summary, entities = item.entities,
+				related_topics = item.related,
+				buckets = { { chat_id = unit.chat_id, chat_name = unit.chat_name, chat_type = unit.chat_type, messages = unit.messages } },
+			}
+			local ok_new, new_topic = pcall(topic_lib.new, model, seed, now)
+			if not ok_new or type(new_topic) ~= "table" then
+				failed[cid] = { reason = "创建 Topic 失败：" .. tostring(new_topic), kind = "content" }
+				valid_plans[cid] = nil
+			else
+				created_map[item.temp_id] = new_topic
+				table.insert(result.created, new_topic.id)
+				table.insert(result.committed, cid)
+				queue_progress(new_topic, item.progress)
+				-- A create with an explicit `unchanged` leaves the same durable
+				-- checked marker an attach does; a material change records none.
+				if item.explicit_unchanged and #item.progress == 0 then
+					mark_checked(new_topic, unit, now)
+				end
+				finalize_pending(cid, unit, new_topic.id)
+			end
+		end
+	end
+
+	-- 3b. Attaches & noise
+	for _, cid in route_order do
+		local item = valid_plans[cid]
+		if item and item.action ~= "create" then
+			local unit = item.unit
+			if item.action == "attach" then
+				local target = if item.temp_id then created_map[item.temp_id] else find_topic(model, item.topic_id)
+				if not target then
+					if item.temp_id then
+						blocked[cid] = "创建者失败"
+					else
+						failed[cid] = { reason = "目标 Topic 不存在", kind = "stale" }
+					end
+					continue
+				end
+				if is_revivable(target) then
+					topic_lib.revive(target)
+				end
+				for _, message in unit.messages do
+					local raw: any = table.clone(message)
+					raw.chat_id, raw.chat_name, raw.chat_type = unit.chat_id, unit.chat_name, unit.chat_type
+					topic_lib.add_message(target, raw, {
+						trigger = message.mention == true, now = now, starred = stars[message.sender_id] == true,
+					})
+				end
+				table.insert(result.attached, target.id)
+				table.insert(result.committed, cid)
+				queue_progress(target, item.progress)
+				if item.explicit_unchanged and #item.progress == 0 then
+					mark_checked(target, unit, now)
+				elseif #item.progress > 0 then
+					clear_checked(target, unit)
+				end
+				mark_correction_done(unit, target)
+				if mode == "local" then
+					model.split_constraints = model.split_constraints or { pairs = {}, thread_route_overrides = {} }
+					model.split_constraints.thread_route_overrides = model.split_constraints.thread_route_overrides or {}
+					model.split_constraints.thread_route_overrides[unit.chat_id .. ":" .. unit.root_id] = target.id
+				end
+				finalize_pending(cid, unit, target.id)
+			else
+				-- noise
+				model.noise_receipts = model.noise_receipts or {}
+				for _, message in unit.messages do
+					local receipt = {
+						id = message.id,
+						chat_id = unit.chat_id,
+						chat_name = unit.chat_name,
+						chat_type = unit.chat_type,
+						time = message.time,
+						judged_at = now,
+						link = message.link,
+						sender_name = message.sender_name,
+					}
+					model.noise_receipts[message.id] = receipt
+					table.insert(result.noise_items, { receipt = receipt, message = message })
+				end
+				result.noise += #unit.message_ids
+				table.insert(result.committed, cid)
+				finalize_pending(cid, unit, nil)
+			end
+		end
+	end
+
+	for _, key in progress_order do
+		local queued = progress_targets[key]
+		topic_lib.commit_progress(queued.topic, queued.entries)
+	end
+
+	-- Phase 4: Record failures. A content failure only consumes the failure
+	-- budget on an independent attempt (the model physically received exactly
+	-- this one unit). In a multi-unit answer it merely marks the unit for a solo
+	-- retry, so unrelated successes can keep committing while the poison unit is
+	-- isolated on its own input. Blocked dependents are never in `failed`.
+	local first_reason: string? = nil
+	for cid, info in failed do
+		result.failed[cid] = info
+		if not first_reason then first_reason = info.reason end
+		if info.kind == "content" then
+			if unit_count > 1 then
+				if mark_solo_retry(model, dispatched[cid], frozen_keys[cid], info.reason) then
+					table.insert(result.recorded, cid)
+				end
+			else
+				local q = record_single_unit_failure(model, dispatched[cid], frozen_keys[cid], info.reason, now)
+				if q then
+					table.insert(result.quarantined, q)
+				elseif model.unit_failures and model.unit_failures[cid] then
+					table.insert(result.recorded, cid)
+				end
+			end
+		end
+	end
+
+	result.ok = #result.committed > 0
+	if not result.ok then
+		result.reason = first_reason or "本批没有可提交的路由"
+	end
+	return result
+end
+
 -- Structural parse of the Topicizer JSON. Target/state validation stays in
 -- apply; this rejects malformed shapes before a batch is dispatched.
 function cluster.parse_routes(payload: any): ({ any }?, string?)
@@ -1084,23 +1997,24 @@ end
 -- Noise receipts and the seen ledger share this GC owner.
 function cluster.prune(model: any, now: number, lookback_days: number)
 	local days = math.max(0, lookback_days)
-	local cutoff = now - (days + 1) * 86400
+	local floor = now - days * 86400
 	local receipts = model.noise_receipts or {}
-	local kept: { { id: string, at: number } } = {}
-	for id, value in receipts do
-		local at = epoch(value)
-		if not at or at < cutoff then
-			receipts[id] = nil
-		else
-			table.insert(kept, { id = id, at = at })
+	local count = 0
+	for _ in receipts do count += 1 end
+	if count > MAX_NOISE_RECEIPTS then
+		local expired: { { id: string, at: number } } = {}
+		for id, value in receipts do
+			local raw_time = if type(value) == "table" then value.time else value
+			local at = epoch(raw_time) or 0
+			if at < floor then table.insert(expired, { id = id, at = at }) end
 		end
-	end
-	if #kept > MAX_NOISE_RECEIPTS then
-		table.sort(kept, function(a: any, b: any): boolean
-			return a.at < b.at
+		table.sort(expired, function(a: any, b: any): boolean
+			return if a.at == b.at then a.id < b.id else a.at < b.at
 		end)
-		for index = 1, #kept - MAX_NOISE_RECEIPTS do
-			receipts[kept[index].id] = nil
+		-- Keep at least receipts still inside lookback_days so search supplements
+		-- do not re-ingest recently ignored messages.
+		for index = 1, math.min(count - MAX_NOISE_RECEIPTS, #expired) do
+			receipts[expired[index].id] = nil
 		end
 	end
 	-- Seen ledger: evict only when the chat has a complete committed boundary and
@@ -1126,5 +2040,7 @@ cluster.epoch = epoch
 cluster.clip = clip
 cluster.units = chunker.units
 cluster.MAX_NOISE_RECEIPTS = MAX_NOISE_RECEIPTS
+cluster.MAX_CONTENT_FAILURES = MAX_CONTENT_FAILURES
+cluster.record_single_unit_failure = record_single_unit_failure
 
 return cluster

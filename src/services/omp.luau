@@ -6,6 +6,7 @@ local prompts = require("./prompts")
 local stage = require("./stage")
 local text = require("../shared/text")
 local context_trace = require("../core/context_trace")
+local cluster = require("../core/cluster")
 local ai_error = require("../shared/ai_error")
 local proc = require("./proc")
 
@@ -48,7 +49,44 @@ export type Run = {
 	context_judgment: any,
 }
 
-export type Done = (text: string?, session: string?, cost: number, err: string?, run: Run?) -> ()
+-- `error_kind` is `auth` | `service` | `content`; `retry_after` is the server's
+-- requested delay in seconds when the failure named one.
+export type Done = (text: string?, session: string?, cost: number, err: string?, run: Run?, error_kind: string?, retry_after: number?) -> ()
+
+-- A positive duration in seconds from a structured event field.
+local function seconds(value: any): number?
+	local n = tonumber(value)
+	return if n and n > 0 then n else nil
+end
+
+local function millis(value: any): number?
+	local n = tonumber(value)
+	return if n and n > 0 then math.ceil(n / 1000) else nil
+end
+
+local function retry_hint(value: any): number?
+	if type(value) ~= "table" then return nil end
+	return seconds(value.retryAfter) or seconds(value.retry_after)
+		or seconds(value.retryAfterSeconds) or seconds(value.retry_after_seconds)
+		or millis(value.retryAfterMs) or millis(value.retry_after_ms)
+end
+
+-- An HTTP status on a provider error object is more precise than its text.
+local function status_kind(value: any): string?
+	if type(value) ~= "table" then return nil end
+	local code = tonumber(value.status) or tonumber(value.statusCode)
+	if code == 401 or code == 403 then return "auth" end
+	if code == 429 or (code ~= nil and code >= 500 and code < 600) then return "service" end
+	return nil
+end
+
+-- A process/model failure is retried as a service failure unless the text names
+-- an auth problem. Only a parsed-but-invalid response is a content failure, and
+-- that contract is decided by the consumer, not here.
+local function failure_kind(message: string, fallback: string): string
+	local kind = cluster.classify_error(message)
+	return if kind == "content" then fallback else kind
+end
 
 -- A model's string field when it says something, else nil.
 function omp.text_of(value: any): string?
@@ -85,14 +123,16 @@ local function step_of(part: any): any
 end
 
 -- omp's JSON event stream: session id, last assistant text, total cost, failure, run record.
-local function read_events(stdout: string): (string?, string?, number, string?, Run)
-	local session, said, cost, failure = nil, nil, 0, nil
+local function read_events(stdout: string): (string?, string?, number, string?, Run, number?, string?)
+	local session, said, cost, failure, retry_after, error_kind = nil, nil, 0, nil, nil, nil
 	local run: any = { steps = {}, more_steps = 0 }
 	local by_call: { [any]: any } = {}
 	local trace = context_trace.new()
 	for line in string.gmatch(stdout, "[^\n]+") do
 		local ok, event = pcall(tern.json.decode, line)
 		if ok and type(event) == "table" then
+			retry_after = retry_hint(event) or retry_hint(event.message) or retry_hint(event.error) or retry_after
+			error_kind = status_kind(event.error) or error_kind
 			if event.type == "session" and type(event.id) == "string" then
 				session = event.id
 			elseif event.type == "thinking_level_changed" then
@@ -141,6 +181,9 @@ local function read_events(stdout: string): (string?, string?, number, string?, 
 				end
 				if message.stopReason == "error" then
 					failure = tostring(message.errorMessage or "模型调用失败")
+					error_kind = status_kind(message.error) or error_kind
+					retry_after = ai_error.retry_after(failure) or retry_hint(message.error)
+						or retry_hint(message) or retry_after
 				end
 				if #parts > 0 then
 					said = table.concat(parts)
@@ -151,7 +194,7 @@ local function read_events(stdout: string): (string?, string?, number, string?, 
 	for _, step in run.steps do
 		step.id = nil
 	end
-	return session, said, cost, failure, run
+	return session, said, cost, failure, run, retry_after, error_kind
 end
 
 
@@ -162,7 +205,7 @@ local function run_turn(turn: Turn, notice: (string?) -> (), done: Done, program
 	local resume = if stage.isolated(turn.purpose) then nil else turn.resume
 	local prepared, env = pcall(launch.prepare, turn.purpose)
 	if not prepared then
-		done(nil, resume, 0, "无法准备 AI 运行目录或配置：" .. tostring(env), nil)
+		done(nil, resume, 0, "无法准备 AI 运行目录或配置：" .. tostring(env), nil, "service")
 		return nil
 	end
 	notice(env.warning)
@@ -173,8 +216,12 @@ local function run_turn(turn: Turn, notice: (string?) -> (), done: Done, program
 	local key: string? = MODEL_SETTING[turn.purpose]
 	local model = if turn.purpose == "vision" then "" elseif key ~= nil then setting(key) else ""
 	local thinking = settings.get("thinking")
-	local command = stage.command(turn, env, program, system, model, thinking, tern.plugin.data, native_lock)
-	local process_env = { PATH = launch.path() }
+	local command_ok, command = pcall(stage.command, turn, env, program, system, model, thinking, tern.plugin.data, native_lock)
+	if not command_ok then
+		done(nil, resume, 0, "无法组装 AI 启动参数：" .. tostring(command), nil, "service")
+		return nil
+	end
+	local process_env = launch.environment()
 	if stage.isolated(turn.purpose) then
 		process_env.FEISHU_WORKBENCH_STAGE = turn.purpose
 		process_env.FEISHU_WORKBENCH_SYSTEM_PROMPT = system
@@ -182,32 +229,43 @@ local function run_turn(turn: Turn, notice: (string?) -> (), done: Done, program
 	local began = os.time()
 	local timeout_ms = settings.get("ai_timeout_minutes") * 60 * 1000
 	local token = proc.run("omp", command.argv, { cwd = env.cwd, env = process_env, stdin = command.prompt, timeout_ms = timeout_ms }, function(result)
-		local session, said, cost, failure, run = read_events(result.stdout or "")
+		local session, said, cost, failure, run, retry_after, error_kind = read_events(result.stdout or "")
 		session = session or resume
 		run.cwd, run.skills, run.incremental = env.cwd, env.skills, resume ~= nil
 		run.thinking = run.thinking or thinking
 		run.seconds, run.cost, run.at = os.time() - began, cost, os.date("%m-%d %H:%M") :: string
 		if result.timed_out then
-			done(nil, session, cost, "AI 超时（" .. tostring(timeout_ms // 60000) .. " 分钟），可在“运行”设置中延长后手动重试。", run)
+			done(nil, session, cost, "AI 超时（" .. tostring(timeout_ms // 60000) .. " 分钟），可在“运行”设置中延长后手动重试。", run, "service")
 		elseif result.status ~= 0 then
-			done(nil, session, cost, ai_error.exit(result.status, result.stderr or ""), run)
+			-- A provider failure can arrive in the event stream while stderr stays
+			-- empty; classify from that failure text too instead of defaulting to
+			-- service and dropping the structured status.
+			local message = ai_error.exit(result.status, result.stderr or "")
+			local detail = if type(result.stderr) == "string" and result.stderr ~= "" then result.stderr
+				else (failure or message)
+			done(nil, session, cost, message, run, error_kind or failure_kind(detail, "service"),
+				seconds(result.retry_after) or ai_error.retry_after(detail) or retry_after)
 		elseif failure then
-			done(nil, session, cost, failure, run)
+			done(nil, session, cost, failure, run, error_kind or failure_kind(failure, "service"), retry_after or ai_error.retry_after(failure))
 		elseif not said then
-			done(nil, session, cost, "AI 没有返回内容。", run)
+			done(nil, session, cost, "AI 没有返回内容。", run, "content")
 		else
 			done(said, session, cost, nil, run)
 		end
 	end)
 	if not token then
-		done(nil, resume, 0, "无法启动 AI 程序。请通过命令面板「飞书 Feishu / Lark：设置 AI 程序路径」指定可执行文件。", nil)
+		done(nil, resume, 0, "无法启动 AI 程序。请通过命令面板「飞书 Feishu / Lark：设置 AI 程序路径」指定可执行文件。", nil, "service")
 	end
 	return token
 end
 
 local locks: { [string]: boolean } = {}
 function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
-	local program = launch.program()
+	local program_ok, program = pcall(launch.program)
+	if not program_ok then
+		done(nil, nil, 0, "无法解析 AI 程序路径：" .. tostring(program), nil, "service")
+		return nil
+	end
 	if turn.purpose ~= "cluster" and turn.purpose ~= "vision" then
 		return run_turn(turn, notice, done, program, false)
 	end
@@ -218,7 +276,7 @@ function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
 	local ok, err = pcall(function()
 		tern.process.run({program, "--help"}, {cwd = tern.plugin.data, env = launch.environment(), timeout_ms = 15000}, function(result)
 			if result.status ~= 0 or result.timed_out then
-				done(nil, nil, 0, "无法检查 omp 的无工具模式，请核对 AI 程序路径。", nil)
+				done(nil, nil, 0, "无法检查 omp 的无工具模式，请核对 AI 程序路径。", nil, "service")
 				return
 			end
 			local native = stage.native_lock(result.stdout or "")
@@ -226,7 +284,7 @@ function omp.turn(turn: Turn, notice: (string?) -> (), done: Done): string?
 			run_turn(turn, notice, done, program, native)
 		end)
 	end)
-	if not ok then done(nil, nil, 0, "无法检查 omp 工具隔离能力：" .. tostring(err), nil) end
+	if not ok then done(nil, nil, 0, "无法检查 omp 工具隔离能力：" .. tostring(err), nil, "service") end
 	return nil
 end
 

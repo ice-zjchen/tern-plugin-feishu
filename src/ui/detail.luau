@@ -8,6 +8,7 @@ local p = require("./primitives")
 local thread = require("./thread")
 local evidence = require("./evidence")
 local views = require("../core/views")
+local review = require("./review")
 local markup = require("../shared/markup")
 local shared = require("../shared/text")
 local time = require("../shared/time")
@@ -84,7 +85,7 @@ local function progress_block(item: any, facts: any?): any
 		if list then table.insert(children, list) end
 	else
 		table.insert(children, progress_head(nil))
-		table.insert(children, line({ t("暂无进展，等待新的消息变化。", "muted") }, { key = "empty", role = "fl.progress.empty" }))
+		table.insert(children, line({ t("未识别到新进展", "muted") }, { key = "empty", role = "fl.progress.empty" }))
 	end
 	return ui.node("col", { key = "progress", role = "fl.progress", gap = "sm" }, children)
 end
@@ -225,6 +226,71 @@ function detail.preview(_model: any, item: any): any
 	})
 end
 
+-- The per-topic coverage boundary: how far the topic's monitored sources were
+-- actually read, where the gaps are, what is still backlog, and which sources
+-- stopped being observed. Never inferred from message timestamps.
+local function coverage_block(model: any, item: any): any
+	local cov = views.topic_coverage(model, item)
+	local rows: { any } = {
+		line({ t("关联来源覆盖", "strong") }, { key = "title", role = "fl.coverage.title" }),
+	}
+	if cov.all_stopped then
+		table.insert(rows, line({ t("关联来源均已停止观测，不再阻塞沉寂。", "muted") }, { role = "fl.coverage.note" }))
+	elseif not views.history_scope(model.cfg.settings.chat_scope) then
+		table.insert(rows, line({ t("当前按个人提及或强信号检索，未做群历史分页，因此没有「采集至」水位。", "muted") },
+			{ role = "fl.coverage.note" }))
+	elseif cov.covered_until then
+		local parts: { any } = { t("已采集至 ", "muted"), t(views.coverage_time(cov.covered_until) or cov.covered_until, "strong") }
+		if cov.start then
+			table.insert(parts, t("（自 " .. (views.coverage_time(cov.start) or cov.start) .. "）", "muted"))
+		end
+		if cov.has_gaps then table.insert(parts, t(" · 有缺口", "warning")) end
+		table.insert(rows, line(parts, { role = "fl.coverage.boundary" }))
+	else
+		table.insert(rows, line({ t("没有共同覆盖区间，按来源分别标注：", "muted") }, { role = "fl.coverage.note" }))
+	end
+	local per_source = cov.covered_until == nil
+	if per_source and views.history_scope(model.cfg.settings.chat_scope) and not cov.all_stopped then
+		for _, source in cov.sources do
+			local parts: { any } = { t(source.chat_name, "strong") }
+			if source.watermark then
+				table.insert(parts, t(" · 采集至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted"))
+			else
+				table.insert(parts, t(" · 尚未完成分页", "muted"))
+			end
+			if source.start then
+				table.insert(parts, t(" · 自 " .. (views.coverage_time(source.start) or source.start), "muted"))
+			end
+			if source.error then table.insert(parts, t(" · " .. tostring(source.error), "warning")) end
+			table.insert(rows, line(parts, { key = "src_" .. source.chat_id, role = "fl.coverage.gap" }))
+		end
+	else
+		for _, gap in cov.gaps do
+			local parts: { any } = { t(gap.chat_name, "strong") }
+			if gap.watermark then
+				table.insert(parts, t(" · 仅覆盖至 " .. (views.coverage_time(gap.watermark) or gap.watermark), "muted"))
+			else
+				table.insert(parts, t(" · 尚未完成分页", "muted"))
+			end
+			if gap.error and gap.error ~= "" then table.insert(parts, t(" · " .. tostring(gap.error), "warning")) end
+			table.insert(rows, line(parts, { key = gap.chat_id, role = "fl.coverage.gap" }))
+		end
+	end
+	for _, source in cov.pending_by_source do
+		table.insert(rows, line({ t("积压：", "muted"), t(source.chat_name .. " " .. tostring(source.count) .. " 条", "accent") },
+			{ key = "p_" .. source.chat_id, role = "fl.coverage.pending" }))
+	end
+	for _, source in cov.stopped_sources do
+		table.insert(rows, line({ t("停止观测：", "muted"), t(source.chat_name, "strong") },
+			{ key = "s_" .. source.chat_id, role = "fl.coverage.stopped" }))
+	end
+	if cov.undecided_count > 0 then
+		table.insert(rows, line({ t("未判定：", "muted"), t(tostring(cov.undecided_count) .. " 条", "warning") },
+			{ role = "fl.coverage.undecided" }))
+	end
+	return ui.node("col", { key = "coverage", role = "fl.coverage", gap = "xs" }, rows)
+end
+
 function detail.render(model: any, facts: any, wide: boolean): any
 	local item = facts.item
 	local children: { any } = {}
@@ -232,8 +298,14 @@ function detail.render(model: any, facts: any, wide: boolean): any
 		table.insert(children, lede(item, model, true))
 		if model.more_for == item.id then table.insert(children, more_menu(item)) end
 		table.insert(children, progress_block(item, facts))
+		local cov = coverage_block(model, item)
+		if cov then table.insert(children, cov) end
 		local log = history(item, facts)
 		if log then table.insert(children, log) end
+		local unchanged = review.unchanged(model, item)
+		if unchanged then
+			table.insert(children, folded("unchanged", "已检查、无变化", { unchanged }, false))
+		end
 		local past = related(item)
 		if past then table.insert(children, past) end
 		if not wide then table.insert(children, thread.evidence_entry(model, item)) end

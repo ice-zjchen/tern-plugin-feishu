@@ -16,12 +16,13 @@ cp -R "$root/src" "$root/prompts" "$root/styles" "$root/plugin.toml" "$root/wind
 cat > "$plugin/host.luau" <<'LUA'
 local tern = require('tern')
 tern.kv.set('cli', '/usr/bin/false'); tern.kv.set('agent', '/usr/bin/false')
-tern.kv.set('settings', {agent_enabled=false, background=false, poll_minutes=0, show_images=false, workspace=tern.plugin.data})
+tern.kv.set('settings', {agent_enabled=false, background=false, poll_minutes=0, show_images=false, workspace=tern.plugin.data, chat_scope='whitelist', chat_whitelist='发布群,测试群,客户端群,数据平台群'})
 local function message(id, chat, title, time, body)
  return {id=id, chat_id=chat, chat=chat, chat_type='group', name='林夏', sender_id='fixture_user', sender_type='user', time='2026-11-25 '..time, content=body, deleted=false, link='', mention=true, via='@我', folded={}, agent='done', analysis={state='reply', pri='P1', summary=title, why='', draft='', risk='', task={title='', prompt=''}}}
 end
 local snapshot = require('./src/core/snapshot')
 local topics = require('./src/core/topic')
+local chunker = require('./src/core/chunker')
 local settings = require('./src/shared/settings')
 local cfg = {settings=settings.all(), rules={}, stars={}, now=os.time()}
 local model = snapshot.decode({version=1,items={
@@ -40,6 +41,40 @@ topics.commit_progress(first, {{summary='灰度重启，错误率仍在观察中
 topics.commit_progress(second, {{summary='回归测试通过，等待提审。', evidence={{chat_id='客户端群',message_id='om_fixture_b'}}}})
 second.followed = true
 third.shelved = 'always'
+-- Pipeline health: one source succeeded, one failed after its last watermark,
+-- one pending unit and one quarantined unit, plus an ignored message receipt.
+model.onboarding_done = true
+model.me = 'ou_fixture_me'
+model.last_cluster_at = os.time() - 600
+model.cluster_fail_streak = 0
+model.source_coverage = {
+ ['发布群']={chat_id='发布群',chat_name='发布群',start='2026-11-20T00:00:00Z',watermark='2026-11-25T09:50:00Z',error='分页请求超时（HTTP 500），未推进历史边界。'},
+ ['测试群']={chat_id='测试群',chat_name='测试群',start='2026-11-20T00:00:00Z',watermark='2026-11-25T16:00:00Z'},
+}
+model.chat_watermarks = {['发布群']='2026-11-25T09:50:00Z',['测试群']='2026-11-25T16:00:00Z'}
+first.checked = {
+ {id='om_checked_1', chat_id='测试群', chat_name='测试群', time='2026-11-25 11:10', link='', sender_name='周敏', judged_at=os.time()},
+}
+local function cli_message(id, chat, time, body, sender_id)
+ return {message_id=id, chat_id=chat, chat_name=chat, chat_type='group', create_time='2026-11-25 '..time,
+  content=body, sender={id=sender_id or 'fixture_ops', name='值班同学', sender_type='user'}, message_app_link=''}
+end
+local function cluster_of(chat, messages)
+ return chunker.clusters(messages, {chat_id=chat, chat_name=chat, chat_type='group', me='ou_fixture_me', mention=false, generation=1})
+end
+local pending = cluster_of('发布群', {
+ cli_message('om_pending_1', '发布群', '10:10', '发布群新消息，等待归集。'),
+})
+for _, unit in pending do model.pending_clusters[unit.cluster_id] = unit end
+model.noise_receipts = {
+ om_noise={id='om_noise',chat_id='水群',chat_name='水群',chat_type='group',time='2026-11-25 10:00',judged_at=os.time(),reason='与议题无关的闲聊'},
+}
+local quarantined = cluster_of('测试群', {
+ cli_message('om_quarantined_1', '测试群', '11:50', '疑似另一轮回归结论。', 'fixture_qa'),
+})
+model.quarantined = {
+ ['测试群:q1']={id='测试群:q1',reason='归集响应不是 JSON 对象（已连续 3 次）',failures=3,failed_at=os.time(),frozen_key='fixture',unit=quarantined[1] or {}}
+}
 tern.kv.set('inbox_snapshot', snapshot.encode(model))
 return require('./src/app/host')
 LUA
@@ -48,7 +83,33 @@ size 1700 960
 plugins fixtures
 plugins run plugin.tern-plugin-feishu.inbox
 plugins expect 灰度重启
+plugins expect 部分完成
+plugins expect 采集至
+plugins expect 已忽略
+plugins expect 未判定
+plugins expect 已检查、无变化
 shot workbench
+click "[data-role=\"fl.health.scope.toggle\"]"
+plugins expect 分页请求超时
+shot health-sources
+click "[data-role=\"fl.health.scope.toggle\"]"
+click "[data-role=\"fl.review.toggle\"]"
+wait 300
+plugins expect 当前无法核实
+plugins expect 重读原文
+click "[data-role=\"fl.review.reread\"]"
+wait 400
+plugins expect 当前无法核实原文
+click "[data-role=\"fl.review.correct\"]"
+plugins expect 选择要归入的议题
+shot review-pick
+key Escape
+plugins expect "失败 3 次：归集响应不是 JSON 对象"
+click "[data-role=\"fl.review.retry\"]"
+plugins expect "待判定 2"
+plugins expect 没有未判定单元
+shot review-quarantine
+click "[data-role=\"fl.review.toggle\"]"
 click "[data-role=\"fl.more\"]"
 plugins expect 收起至下次进展
 shot marking-options
@@ -58,6 +119,7 @@ plugins expect 登录回归
 shot following
 key s
 plugins expect 订单导出延迟
+plugins expect 未识别到新进展
 shot shelved
 key s
 key j
@@ -75,7 +137,8 @@ wait 600
 plugins expect 查看原始消息
 shot split
 click "[data-role=\"fl.evidence\"] button"
-wait 300
+# Wait for the host event to commit, not for simulated animation time.
+plugins expect 正在查看原始消息
 shot transcript
 key Escape
 key Escape

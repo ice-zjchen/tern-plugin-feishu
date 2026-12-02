@@ -190,6 +190,8 @@ local function select_item(model: Model, id: string, out: { Effect })
 	model.selected = id
 	model.more_for = nil
 	model.target = nil
+	model.review_pick = nil
+	model.review_page_unchanged = nil
 	if model.mode then focus(model, nil, out) end
 	local m = current(model)
 	if m then
@@ -231,6 +233,8 @@ local function refresh(model: Model, more: boolean, out: { Effect })
 	emit(out, { type = "fetch", gen = model.fetch_gen, more = more, settings = model.cfg.settings,
 		stars = model.cfg.stars, cursors = model.cursors, me = model.me,
 		chat_watermarks = model.chat_watermarks, chat_rotation = model.chat_rotation,
+		source_coverage = model.source_coverage or {},
+		identity_only = views.needs_onboarding(model),
 		pending_members = pending_members(model), cluster_gen = model.cluster_gen,
 		seen = model.seen_message_ids, rules = model.cfg.rules })
 end
@@ -330,10 +334,16 @@ local function lookup_missing_mutes(model: Model, out: { Effect })
 	if #missing > 0 then emit(out, { type = "chat-settings", ids = missing }) end
 end
 
--- Anything that changes routing invalidates a topicizer batch already in flight.
-local function invalidate_clusters(model: Model)
+-- Local changes cancel in-flight results. Parked retries are checked per unit
+-- at dispatch; a global change of routing policy cancels the entire plan.
+local function invalidate_lease(model: Model)
 	model.cluster_gen += 1
 	model.cluster_request = nil
+end
+
+local function invalidate_clusters(model: Model)
+	invalidate_lease(model)
+	model.cluster_retry_batch = nil
 end
 
 -- Split, merge, mute, stop and rule changes cancel every callback scoped to a
@@ -388,7 +398,7 @@ local function change_rule(model: Model, chat_id: string, rule: any, out: { Effe
 		if t.buckets[chat_id] then cancel_topic_callbacks(model, t, true) end
 	end
 	reconcile_blocked(model)
-	invalidate_clusters(model)
+	invalidate_lease(model)
 	reselect(model, 1)
 	lookup_missing_mutes(model, out)
 end
@@ -420,6 +430,9 @@ local function setting_changed(model: Model, id: string, value: any, out: { Effe
 	end
 	reselect(model, 1)
 	lookup_missing_mutes(model, out)
+	-- Before the first consent, changing the scope or whitelist only edits the
+	-- draft settings: the onboarding confirmation issues the one consented read.
+	if model.onboarding_done ~= true then return end
 	if id == "chat_scope" or id == "chat_limit" or id == "chat_whitelist" then refresh(model, false, out) end
 end
 
@@ -521,8 +534,9 @@ end
 local function dispatched_bodies(model: Model): { [string]: boolean }
 	local ids = {}
 	local request = model.cluster_request
-	if type(request) ~= "table" or type(request.batch) ~= "table" then return ids end
-	for _, unit in request.batch.units or {} do
+	local batch = if request then request.batch else model.cluster_retry_batch
+	if not batch then return ids end
+	for _, unit in batch.units do
 		for _, id in unit.message_ids or {} do ids[id] = true end
 		for _, message in unit.messages or {} do
 			local id = body_id(message)
@@ -583,7 +597,7 @@ local function bot_message(model: Model, event: Event, out: { Effect })
 	local owned: { [string]: boolean } = { [cmd] = true, [target_id] = true }
 	if take_pending_messages(model, owned) then
 		local dispatched = dispatched_bodies(model)
-		if dispatched[cmd] or dispatched[target_id] then invalidate_clusters(model) end
+		if dispatched[cmd] or dispatched[target_id] then invalidate_lease(model) end
 	end
 	seen[receipt] = true
 	emit(out, { type = "save-now" })
@@ -655,7 +669,9 @@ end
 -- deterministic local routes plus the bounded AI batch.
 local function cluster_plan(model: Model): any
 	topic.expire_muted(model, model.cfg.now)
-	return cluster.next(model, model.cfg)
+	topic.expire_dormant(model, model.cfg.now)
+	local opts: { max_units: number? }? = if model.cluster_split_limit then { max_units = model.cluster_split_limit } else nil
+	return cluster.next(model, model.cfg, opts)
 end
 
 local function clustered_ok(result: any): boolean
@@ -673,6 +689,7 @@ local function schedule_cluster(model: Model, out: { Effect })
 	-- A paused workbench keeps pending evidence untouched and never arms a wake;
 	-- enabling observation later opens the debounce window again.
 	if not may_observe(model) then return end
+	if model.cluster_auth_paused then return end
 	local state = model :: any
 	if next(model.pending_clusters) == nil then
 		state.cluster_at = nil
@@ -680,13 +697,16 @@ local function schedule_cluster(model: Model, out: { Effect })
 	end
 	if model.cluster_request then return end
 	local now = model.cfg.now
-	-- The first message of a burst opens the debounce window; later pages join it.
-	if state.cluster_at == nil then
-		state.cluster_at = now
-		return
+	local deadline = model.cluster_backoff_until
+	if deadline then
+		if now < deadline then return end
+	else
+		if state.cluster_at == nil then state.cluster_at = now; return end
+		if now < state.cluster_at + CLUSTER_DEBOUNCE then return end
 	end
-	if now < state.cluster_at + CLUSTER_DEBOUNCE then return end
-	local plan = cluster_plan(model)
+	local retry = model.cluster_retry_batch and cluster.retry_batch(model, model.cluster_retry_batch)
+	model.cluster_retry_batch = retry
+	local plan = if retry then { batch = retry } else cluster_plan(model)
 	if not plan then return end
 	apply_local(model, plan)
 	if type(plan.drop) == "table" and #plan.drop > 0 then cluster.discard(model, plan.drop) end
@@ -696,8 +716,17 @@ local function schedule_cluster(model: Model, out: { Effect })
 		emit(out, { type = "save-now" })
 		return
 	end
-	model.cluster_request = { gen = plan.gen, batch = plan.batch }
-	emit(out, { type = "cluster", gen = plan.gen, batch = plan.batch })
+	-- Stamp last_scheduled_at for least-recently-scheduled fair rotation.
+	for _, unit in plan.batch.units do
+		local pending = model.pending_clusters[unit.cluster_id]
+		if pending then pending.last_scheduled_at = now end
+	end
+	-- A late callback from an earlier attempt cannot release the current lease.
+	model.cluster_gen += 1
+	plan.batch.gen = model.cluster_gen
+	plan.batch.now = plan.batch.now or now
+	model.cluster_request = { gen = model.cluster_gen, batch = plan.batch }
+	emit(out, { type = "cluster", gen = model.cluster_gen, batch = plan.batch })
 end
 
 local function advance(model: Model, out: { Effect })
@@ -757,8 +786,8 @@ local function advance(model: Model, out: { Effect })
 	-- Timers: only the topicizer debounce needs a wake slot, and only while
 	-- model-backed observation is allowed.
 	local soonest: number? = nil
-	if may_observe(model) and next(model.pending_clusters) ~= nil and not model.cluster_request then
-		local at = ((model :: any).cluster_at or 0) + CLUSTER_DEBOUNCE
+	if may_observe(model) and not model.cluster_auth_paused and next(model.pending_clusters) ~= nil and not model.cluster_request then
+		local at = model.cluster_backoff_until or (((model :: any).cluster_at or 0) + CLUSTER_DEBOUNCE)
 		if at > model.cfg.now then soonest = at end
 	end
 	if soonest ~= model.wake_at then
@@ -783,7 +812,7 @@ local function apply_pending(model: Model, pending: any): number
 	local accepted = 0
 	local function take_message(message: any)
 		local id = message_id(message)
-		if not id or entries[id] or seen[id] then return end
+		if not id or entries[id] or seen[id] or model.noise_receipts[id] then return end
 		local entry: any = { cluster_id = id, chat_id = message.chat_id, chat_name = message.chat_name,
 			chat_type = message.chat_type, messages = { message } }
 		entries[id] = entry
@@ -819,7 +848,7 @@ local function apply_pending(model: Model, pending: any): number
 		local messages = if type(value.messages) == "table" then value.messages else {}
 		for _, message in messages do
 			local id = message_id(message)
-			if id and not seen[id] then
+			if id and not seen[id] and not model.noise_receipts[id] then
 				local duplicate = false
 				for _, held in existing.messages do if message_id(held) == id then duplicate = true; break end end
 				if not duplicate then table.insert(existing.messages, message); accepted += 1 end
@@ -844,12 +873,534 @@ local function apply_pending(model: Model, pending: any): number
 	return accepted
 end
 
+-- Manual review of ignored/unchanged evidence. The body cache is transient and
+-- lives outside the hot snapshot; the core only tracks a bounded request per
+-- message id and accepts a response that echoes its monotonic generation.
+local function message_key(message: any): string?
+	if type(message) ~= "table" then return nil end
+	if type(message.id) == "string" then return message.id end
+	if type(message.message_id) == "string" then return message.message_id end
+	return nil
+end
+
+local function review_locate(model: Model, msg_id: string): any?
+	local receipt = model.noise_receipts and model.noise_receipts[msg_id]
+	if receipt ~= nil then
+		if type(receipt) == "table" then
+			return {
+				chat_id = tostring(receipt.chat_id or ""),
+				from_state = "noise",
+				chat_name = receipt.chat_name,
+				time = receipt.time,
+				link = receipt.link,
+			}
+		end
+		local seen = model.seen_message_ids and model.seen_message_ids[msg_id]
+		return {
+			chat_id = if type(seen) == "table" then tostring(seen.chat_id or "") else "",
+			from_state = "noise",
+			time = if type(seen) == "table" then seen.time else nil,
+		}
+	end
+	for _, t in model.topics do
+		for chat_id, b in t.buckets do
+			for _, message in b.messages do
+				if message.id == msg_id then
+					return {
+						chat_id = chat_id,
+						from_state = "unchanged",
+						original_topic_id = t.id,
+						chat_name = b.chat_name,
+						time = message.time,
+						link = message.link,
+						message = message,
+					}
+				end
+			end
+		end
+	end
+	-- Only an explicit checked receipt proves an unchanged verdict after its
+	-- body is gone. A bucket's bare list of IDs is not such a verdict.
+	for _, t in model.topics do
+		for _, entry in t.checked or {} do
+			if entry.id == msg_id then
+				local bucket = t.buckets[entry.chat_id]
+				return {
+					chat_id = entry.chat_id,
+					from_state = "unchanged",
+					original_topic_id = t.id,
+					chat_name = entry.chat_name or (bucket and bucket.chat_name),
+					chat_type = bucket and bucket.chat_type,
+					time = entry.time,
+					link = entry.link,
+				}
+			end
+		end
+	end
+	return nil
+end
+
+local function latest_correction(model: Model, msg_id: string): any?
+	local latest = nil
+	for _, rec in model.corrections or {} do
+		if rec.message_id == msg_id and (not latest or (rec.corrected_at or 0) >= (latest.corrected_at or 0)) then
+			latest = rec
+		end
+	end
+	return latest
+end
+
+local function topic_contains(model: Model, topic_id: string?, msg_id: string): boolean
+	if type(topic_id) ~= "string" or topic_id == "" then return false end
+	local t = topic.find(model, topic_id)
+	if not t then return false end
+	for _, bucket in t.buckets do
+		for _, message in bucket.messages do
+			if message.id == msg_id then return true end
+		end
+	end
+	return false
+end
+
+-- Ask the host runtime for a body. `reread=false` reads the independent cache
+-- only; `reread=true` may re-read the authorized original message. Every request
+-- carries a new generation so a late answer cannot replace a newer one.
+local function request_review_body(model: Model, chat_id: string, msg_id: string, reread: boolean, out: { Effect }): boolean
+	if msg_id == "" then return false end
+	local bodies = model.review_bodies or {}
+	model.review_bodies = bodies
+	local requests = model.review_requests or {}
+	model.review_requests = requests
+	local prior = bodies[msg_id]
+	if prior and prior.pending then return false end
+	if not reread and prior and type(prior.message) == "table" and not prior.error then return false end
+	local gen = (model.review_gen or 0) + 1
+	model.review_gen = gen
+	requests[msg_id] = { gen = gen, chat_id = chat_id, reread = reread }
+	bodies[msg_id] = {
+		chat_id = chat_id,
+		message = if prior then prior.message else nil,
+		gen = gen,
+		pending = true,
+	}
+	-- An empty chat_id is intentional: an old receipt may know only the message
+	-- id, and the runtime derives the conversation from the message itself.
+	emit(out, { type = "review-body", message_id = msg_id, chat_id = chat_id, reread = reread, gen = gen })
+	return true
+end
+
+local function preload_ignored_bodies(model: Model, out: { Effect })
+	local bodies = model.review_bodies or {}
+	model.review_bodies = bodies
+	local pending: { { id: string, chat_id: string, at: number } } = {}
+	for id, raw in model.noise_receipts or {} do
+		local body = bodies[id]
+		if not (body and (type(body.message) == "table" or body.pending)) then
+			local chat_id = if type(raw) == "table" then tostring(raw.chat_id or "")
+				else (if type(model.seen_message_ids[id]) == "table" then tostring(model.seen_message_ids[id].chat_id or "") else "")
+			local at = if type(raw) == "table" then (raw.judged_at or 0) else 0
+			table.insert(pending, { id = id, chat_id = chat_id, at = at })
+		end
+	end
+	table.sort(pending, function(a: any, b: any): boolean return a.at > b.at end)
+	for i = 1, math.min(#pending, 30) do
+		request_review_body(model, pending[i].chat_id, pending[i].id, false, out)
+	end
+end
+
+-- Accept only the answer to the currently outstanding request for this body.
+-- A response for an older generation, another chat, or a message never asked for
+-- is ignored instead of mutating the review state.
+local function apply_review_body(model: Model, event: Event): boolean
+	local msg_id = event.message_id
+	if type(msg_id) ~= "string" or msg_id == "" then return false end
+	local requests = model.review_requests or {}
+	model.review_requests = requests
+	local req = requests[msg_id]
+	if not req then return false end
+	if event.gen ~= req.gen then return false end
+	if type(event.chat_id) == "string" and event.chat_id ~= "" and req.chat_id ~= "" and event.chat_id ~= req.chat_id then
+		return false
+	end
+	if type(event.message) == "table" and type(event.message.chat_id) == "string" and event.message.chat_id ~= ""
+		and req.chat_id ~= "" and event.message.chat_id ~= req.chat_id then
+		return false
+	end
+	local chat_id = req.chat_id
+	if type(event.message) == "table" and type(event.message.chat_id) == "string" and event.message.chat_id ~= "" then
+		chat_id = event.message.chat_id
+	elseif type(event.chat_id) == "string" and event.chat_id ~= "" then
+		chat_id = event.chat_id
+	end
+	requests[msg_id] = nil
+	local bodies = model.review_bodies or {}
+	model.review_bodies = bodies
+	bodies[msg_id] = {
+		chat_id = chat_id,
+		message = if type(event.message) == "table" then event.message else nil,
+		error = if event.error then tostring(event.error) else nil,
+		gen = req.gen,
+		at = model.cfg.now,
+		pending = false,
+	}
+	-- The mirror stays small: beyond a bounded window the oldest resolved entry
+	-- is dropped, so a long review session cannot grow the hot model without end.
+	local total = 0
+	for _ in bodies do total += 1 end
+	while total > 40 do
+		local oldest_id, oldest_at = nil, math.huge
+		for id, entry in bodies do
+			if not entry.pending and id ~= msg_id then
+				local at = entry.at or 0
+				if at < oldest_at then oldest_id, oldest_at = id, at end
+			end
+		end
+		if not oldest_id then break end
+		bodies[oldest_id] = nil
+		total -= 1
+	end
+	return true
+end
+
+-- Manual 「其实相关」. A body is optional: without it the attribution is still
+-- recorded but no progress can be re-evaluated. Creating a brand new topic
+-- requires the body, because a topic without evidence could only be a guess.
+local function drop_checked(t: Topic, msg_id: string)
+	if not t.checked then return end
+	local kept: { types.CheckedMessage } = {}
+	for _, entry in t.checked do
+		if entry.id ~= msg_id then table.insert(kept, entry) end
+	end
+	t.checked = if #kept > 0 then kept else nil
+end
+
+local function correct_message(model: Model, event: Event, out: { Effect }): boolean
+	local msg_id = event.message_id
+	local from_state = if event.from_state == "unchanged" then "unchanged" else "noise"
+	if type(msg_id) ~= "string" or msg_id == "" then return false end
+	local body: any = if type(event.message) == "table" then event.message else nil
+	if body then
+		local body_id = message_key(body)
+		if body_id and body_id ~= msg_id then return false end
+	end
+	local located = review_locate(model, msg_id)
+	local chat_id = if type(event.chat_id) == "string" and event.chat_id ~= "" then event.chat_id
+		elseif located then tostring(located.chat_id or "") else ""
+	if chat_id == "" and body and type(body.chat_id) == "string" then chat_id = body.chat_id end
+	if chat_id == "" then return false end
+	local has_body = body ~= nil and type(body.content) == "string" and body.content ~= ""
+	local original_topic_id = if type(event.original_topic_id) == "string" and event.original_topic_id ~= ""
+		then event.original_topic_id
+		elseif from_state == "unchanged" and located then located.original_topic_id
+		else nil
+	-- Authorization guards: an unchanged message must still live in the claimed
+	-- ordinary source topic, and a noise rescue must refer to a real ignored
+	-- receipt or an existing correction. Protected bot topics are never targets or
+	-- sources of an ordinary attribution change.
+	if from_state == "unchanged" then
+		if not original_topic_id or not located or located.original_topic_id ~= original_topic_id then return false end
+		local source = topic.find(model, original_topic_id)
+		if not source or topic.protected(source) then return false end
+	else
+		local prior = latest_correction(model, msg_id)
+		local receipt = model.noise_receipts and model.noise_receipts[msg_id]
+		if receipt == nil and not (prior and prior.from_state == "noise") then return false end
+		if located and located.from_state ~= "noise" and not (prior and prior.from_state == "noise") then return false end
+	end
+	local now = model.cfg.now
+	-- Resolve the cited target first and create nothing yet: a rejected move must
+	-- not leave a half-created topic behind.
+	local target: Topic? = nil
+	if type(event.target_topic_id) == "string" and event.target_topic_id ~= "" then
+		target = topic.find(model, event.target_topic_id)
+		if not target or topic.protected(target) then return false end
+	elseif not (type(event.new_title) == "string" and string.find(event.new_title, "%S")) then
+		return false
+	end
+	-- A new topic is the user's explicit attribution, created below once the
+	-- move is known to be legal.
+	local locator: any = {
+		id = msg_id, chat_id = chat_id,
+		chat_name = event.chat_name or (located and located.chat_name) or chat_id,
+		chat_type = event.chat_type or (located and located.chat_type) or "group",
+		time = (located and located.time) or "",
+		link = located and located.link,
+		content = "",
+	}
+	-- Moving an already-adjudicated message must transfer ownership, not
+	-- duplicate it. An unchanged message's current owner is its claimed source
+	-- topic; a re-corrected noise rescue may already live in the previous target.
+	-- A cited progress message cannot move, so the move is validated and the
+	-- source released before any target is created or revived.
+	local source_id: string? = if from_state == "unchanged" then original_topic_id else nil
+	if not source_id then
+		local prev = latest_correction(model, msg_id)
+		if prev and prev.target_topic_id ~= (target and target.id) and topic_contains(model, prev.target_topic_id, msg_id) then
+			source_id = prev.target_topic_id
+		end
+	end
+	if source_id ~= nil and source_id ~= (target and target.id) then
+		if not topic.remove_message(model, source_id, chat_id, msg_id) then
+			model.flash = "该消息已被旧议题引用为进展，无法直接改归属"
+			return false
+		end
+	end
+	if not target then
+		-- Without a body the new topic still needs a real locator so it can
+		-- round-trip and be reread later: id, chat and known time/link only,
+		-- never a fabricated message text or progress.
+		target = topic.new(model, {
+			title = event.new_title,
+			buckets = { { chat_id = chat_id, chat_name = locator.chat_name,
+				chat_type = locator.chat_type, messages = { if has_body then body else locator } } },
+		}, now)
+	end
+	if not target then return false end
+	local t = target :: Topic
+	if topic.is_dormant(t) then topic.revive(t) end
+	if not has_body and not topic_contains(model, t.id, msg_id) then
+		-- An existing target still needs a real locator for the pending body: id,
+		-- chat and known time/link only, stored silently without a fabricated body.
+		topic.add_message(t, locator, { silent = true, now = now })
+	end
+	model.correction_seq = (model.correction_seq or 0) + 1
+	local corr_id = "corr_" .. tostring(model.correction_seq)
+
+	-- Supersede any prior pending correction for the same message. An in-flight
+	-- batch for the old correction is invalidated below, so its late result is
+	-- rejected by the cluster generation rather than appended twice.
+	for _, prev in model.corrections or {} do
+		if prev.chat_id == chat_id and prev.message_id == msg_id and prev.reeval_status == "pending" then
+			prev.reeval_status = "done"
+			prev.reeval_error = "已被新的纠正覆盖"
+			local prev_topic = topic.find(model, prev.target_topic_id)
+			if prev_topic and prev_topic.pending_reeval then
+				prev_topic.pending_reeval[prev.id] = nil
+				if next(prev_topic.pending_reeval) == nil then prev_topic.pending_reeval = nil end
+			end
+			model.pending_clusters["corr:" .. prev.id] = nil
+		end
+	end
+	-- The ignored receipt stays until a body-backed correction can actually
+	-- re-evaluate: without it the missing original would have no visible locator.
+	if has_body and from_state == "noise" and model.noise_receipts then model.noise_receipts[msg_id] = nil end
+	if has_body then
+		local raw: any = table.clone(body)
+		raw.id = msg_id
+		raw.chat_id = chat_id
+		raw.chat_name = event.chat_name or raw.chat_name or (located and located.chat_name) or chat_id
+		raw.chat_type = event.chat_type or raw.chat_type or "group"
+		if raw.time == nil and located and located.time then raw.time = located.time end
+		if raw.link == nil and located and located.link then raw.link = located.link end
+		local added = topic.add_message(t, raw, { trigger = raw.mention == true, now = now })
+		if not added then topic.fill_message(t, raw) end
+		-- A pending re-evaluation is no longer an unchanged verdict.
+		drop_checked(t, msg_id)
+		local reeval = t.pending_reeval or {}
+		t.pending_reeval = reeval
+		reeval[corr_id] = msg_id
+		local cid = "corr:" .. corr_id
+		model.pending_clusters[cid] = {
+			cluster_id = cid,
+			chat_id = chat_id,
+			chat_name = raw.chat_name,
+			chat_type = raw.chat_type,
+			messages = { raw },
+			entities = {},
+			root_id = raw.root_id or msg_id,
+			mention = raw.mention == true,
+			generation = 1,
+			pinned_topic_id = t.id,
+			correction_id = corr_id,
+		}
+		invalidate_lease(model)
+		local bodies = model.review_bodies or {}
+		model.review_bodies = bodies
+		bodies[msg_id] = { chat_id = chat_id, message = raw, at = now, pending = false }
+	end
+	local corrections = model.corrections or {}
+	model.corrections = corrections
+	local reeval_status: "pending" | "done" | "missing_body" = if has_body then "pending" else "missing_body"
+	table.insert(corrections, {
+		id = corr_id,
+		message_id = msg_id,
+		chat_id = chat_id,
+		from_state = from_state :: "noise" | "unchanged",
+		original_topic_id = original_topic_id,
+		target_topic_id = t.id,
+		corrected_at = now,
+		reeval_status = reeval_status,
+		reeval_error = if has_body then nil else "缺少原文，无法重评",
+	})
+	model.review_pick = nil
+	model.flash = if has_body then "归属已改，进展待判" else "归属已改（缺少原文，无法重评）"
+	emit(out, { type = "save-now" })
+	return true
+end
+
+-- Manual retry of a quarantined unit. New replies may have arrived in the same
+-- thread since it was quarantined; merge them by id instead of overwriting the
+-- pending successor and losing evidence.
+local function retry_quarantined(model: Model, qid: string, out: { Effect }): boolean
+	local quarantined = model.quarantined
+	if not quarantined then return false end
+	local entry = quarantined[qid]
+	if not entry then return false end
+	local existing = model.pending_clusters[qid]
+	local unit: any = entry.unit
+	local kept: { [string]: boolean } = {}
+	for _, message in unit.messages or {} do
+		local id = message_key(message)
+		if id then kept[id] = true end
+	end
+	local merged = 0
+	if existing and type(existing.messages) == "table" then
+		for _, message in existing.messages do
+			local id = message_key(message)
+			if id and not kept[id] then
+				kept[id] = true
+				table.insert(unit.messages, message)
+				merged += 1
+			end
+		end
+		if existing.generation and (unit.generation or 0) < existing.generation then unit.generation = existing.generation end
+		if existing.readonly_context then unit.readonly_context = existing.readonly_context end
+		if existing.pinned_topic_id and not unit.pinned_topic_id then unit.pinned_topic_id = existing.pinned_topic_id end
+		if existing.correction_id then unit.correction_id = existing.correction_id end
+	end
+	unit.last_scheduled_at = nil
+	model.pending_clusters[qid] = unit
+	quarantined[qid] = nil
+	if model.unit_failures then model.unit_failures[qid] = nil end
+	model.flash = if merged > 0 then "已合并新回复并重新加入待判定队列" else "已重新加入待判定队列"
+	emit(out, { type = "save-now" })
+	return true
+end
+
 local function action(model: Model, event: Event, out: { Effect })
 	local name, value = event.name, event.value
 	local m = current(model)
 	if name ~= "more" then model.more_for = nil end
 	if name == "toggle-sources" then
 		if not model.dialog and not model.page then model.sources_open = not model.sources_open end
+		return
+	end
+	if name == "toggle-health" then
+		if not model.dialog and not model.page then model.health_open = not model.health_open end
+		return
+	end
+	if name == "reopen-review" then
+		if model.dialog or model.page then return end
+		model.review_open = not model.review_open
+		model.review_pick = nil
+		-- Never keep a session mirror across opens: the bounded body cache is
+		-- authoritative and responses from the previous view are now stale.
+		model.review_bodies = {}
+		model.review_requests = {}
+		model.review_page_ignored = nil
+		model.review_page_undecided = nil
+		model.review_page_unchanged = nil
+		model.review_page_targets = nil
+		if model.review_open then preload_ignored_bodies(model, out) end
+		return
+	end
+	if name == "review-more" and type(value) == "string" then
+		if value == "ignored" then
+			model.review_page_ignored = (model.review_page_ignored or 0) + 1
+		elseif value == "undecided" then
+			model.review_page_undecided = (model.review_page_undecided or 0) + 1
+		elseif value == "unchanged" then
+			model.review_page_unchanged = (model.review_page_unchanged or 0) + 1
+		elseif value == "targets" then
+			model.review_page_targets = (model.review_page_targets or 0) + 1
+		end
+		return
+	end
+	if name == "review-open" and type(value) == "string" then
+		local candidates: { string } = {}
+		local cached = model.review_bodies and model.review_bodies[value]
+		if cached and type(cached.message) == "table" then
+			if type(cached.message.link) == "string" then table.insert(candidates, cached.message.link) end
+			if type(cached.message.message_app_link) == "string" then table.insert(candidates, cached.message.message_app_link) end
+		end
+		local located = review_locate(model, value)
+		if located and type(located.link) == "string" then table.insert(candidates, located.link) end
+		if type(model.noise_receipts[value]) == "table" then
+			local receipt: any = model.noise_receipts[value]
+			if type(receipt.link) == "string" then table.insert(candidates, receipt.link) end
+		end
+		for _, link in candidates do
+			if text.is_chat_link(link) then
+				emit(out, { type = "open", url = link })
+				return
+			end
+		end
+		emit(out, { type = "toast", title = "该消息没有可用的原消息链接", detail = value })
+		return
+	end
+	if name == "review-reread" and type(value) == "string" then
+		local located = review_locate(model, value)
+		local cached = model.review_bodies and model.review_bodies[value]
+		local chat_id = if cached and cached.chat_id then cached.chat_id
+			elseif located then tostring(located.chat_id or "") else ""
+		-- An empty chat id is allowed: the runtime can resolve an authorized
+		-- message by id alone and derive its conversation from the answer.
+		request_review_body(model, chat_id, value, true, out)
+		return
+	end
+	if name == "review-pick" and type(value) == "string" then
+		local located = review_locate(model, value)
+		if not located then
+			model.flash = "找不到该消息的复核记录"
+			return
+		end
+		model.review_pick = {
+			message_id = value,
+			chat_id = tostring(located.chat_id or ""),
+			from_state = located.from_state,
+			original_topic_id = located.original_topic_id,
+			chat_name = located.chat_name,
+			time = located.time,
+		}
+		model.review_page_targets = nil
+		return
+	end
+	if name == "review-cancel" then
+		model.review_pick = nil
+		return
+	end
+	if name == "review-correct" and (type(value) == "string" or value == nil) then
+		local pick = model.review_pick
+		if not pick then return end
+		local cached = model.review_bodies and model.review_bodies[pick.message_id]
+		local located = review_locate(model, pick.message_id)
+		local message = if cached and type(cached.message) == "table" then cached.message
+			elseif located and type(located.message) == "table" then located.message else nil
+		local create_new = value == "__new__" or value == nil
+		local title: string? = nil
+		if create_new then
+			title = if message then text.clip(text.flat(tostring(message.content or "")), 24) else ""
+			if not string.find(title, "%S") then title = "手动归入的议题" end
+		end
+		local ok = correct_message(model, {
+			type = "correct-message",
+			message_id = pick.message_id,
+			chat_id = pick.chat_id,
+			chat_name = pick.chat_name,
+			from_state = pick.from_state,
+			original_topic_id = pick.original_topic_id,
+			target_topic_id = if create_new then nil else value,
+			new_title = title,
+			message = message,
+		}, out)
+		if not ok then
+			model.flash = if pick.from_state == "unchanged" then "无法改归属：原文已属于旧议题的进展证据，或目标不可用"
+				else "无法改归属：目标不可用或原文不属于该忽略记录"
+		end
+		return
+	end
+	if name == "retry-quarantined" and type(value) == "string" then
+		retry_quarantined(model, value, out)
 		return
 	end
 	model.sources_open = nil
@@ -971,13 +1522,18 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 	if event.type == "select" or event.type == "move" then model.sources_open = nil end
 	local m = if type(event.id) == "string" then topic.find(model, event.id) else nil
 	local ty = event.type
+	if ty == "init" or ty == "tick" then emit(out, { type = "expire-noise-bodies" }) end
 	if ty == "init" or ty == "tick" or ty == "wake" then
 		local expired = topic.expire_muted(model, model.cfg.now)
+		local dormant = topic.expire_dormant(model, model.cfg.now)
 		if expired > 0 then
 			topic.apply_rules(model)
 			model.flash = "已归档 " .. tostring(expired) .. " 个到期静默 Topic"
 			topic.log(model, "agent", model.flash :: string)
 			reselect(model, nil)
+		end
+		if dormant.dormant > 0 or dormant.stopped > 0 then
+			emit(out, { type = "save-now" })
 		end
 	end
 	if ty == "init" then
@@ -1038,13 +1594,35 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		model.event_warning = nil
 	elseif ty == "fetch-page" then
 		if event.gen ~= model.fetch_gen then return out, false end
-		local added = apply_pending(model, event.pending)
+		apply_pending(model, event.pending)
+		local coverage = model.source_coverage or {}
+		model.source_coverage = coverage
+		local cov: types.SourceCoverage = coverage[event.chat_id] or { chat_id = event.chat_id }
+		if type(event.chat_name) == "string" and event.chat_name ~= "" then
+			cov.chat_name = event.chat_name
+		end
+		if not cov.start and type(event.start) == "string" and event.start ~= "" then
+			cov.start = event.start
+		end
 		if type(event.watermark) == "string" then
 			model.chat_watermarks[event.chat_id] = event.watermark
+			cov.watermark = event.watermark
+			if not event.error then
+				cov.error = nil
+				cov.last_error_at = nil
+			end
 			cluster.prune(model, model.cfg.now, tonumber(model.cfg.settings.lookback_days) or 0)
 		end
-		if event.error then model.problem = append_error(model.problem, event.error) end
-		if added > 0 then model.loaded = true end
+		if event.error then
+			cov.error = tostring(event.error)
+			cov.last_error_at = model.cfg.now
+			model.problem = append_error(model.problem, event.error)
+		end
+		if type(event.stopped) == "boolean" then cov.stopped = event.stopped end
+		coverage[event.chat_id] = cov
+		-- A quiet or failed first scan still produced a durable boundary/attempt;
+		-- without this the store would refuse to persist the only useful page.
+		model.loaded = true
 		-- Each page is a transaction boundary: the next page may only start after
 		-- this one is durable.
 		emit(out, { type = "save-now" })
@@ -1188,24 +1766,140 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		local request = model.cluster_request
 		if not request or event.gen ~= request.gen or event.gen ~= model.cluster_gen then return out, false end
 		model.cluster_request = nil
-		(model :: any).cluster_at = model.cfg.now
-		if event.error then
-			model.flash = "主题聚类失败，将在下一次刷新时重试：" .. tostring(event.error)
+		model.cluster_retry_batch = nil
+		model.cluster_backoff_until = nil
+		local now = model.cfg.now;
+		(model :: any).cluster_at = now
+		local batch = request.batch
+		local err_kind = if event.error then cluster.classify_error(event.error, event.error_kind) else nil
+		if err_kind ~= "service" then model.cluster_backoff_step = nil end
+		if err_kind then
+			model.cluster_fail_streak = (model.cluster_fail_streak or 0) + 1
+			if err_kind == "auth" then
+				model.cluster_auth_paused = tostring(event.error)
+				model.flash = "观测模型认证失败，已暂停归集：" .. tostring(event.error)
+				emit(out, { type = "save-now" })
+			elseif err_kind == "service" then
+				-- Service/transport error: keep batch intact, backoff without splitting or quarantining.
+				local step = (model.cluster_backoff_step or 0) + 1
+				model.cluster_backoff_step = step
+				local retry_after = tonumber(event.retry_after)
+				local delay = if retry_after and retry_after > 0 then retry_after else math.min(900, 30 * (2 ^ (step - 1)))
+				model.cluster_backoff_until = now + delay
+				model.cluster_retry_batch = batch
+				emit(out, { type = "save-now" })
+				model.flash = "观测服务暂时不可用，将在 " .. tostring(math.ceil(delay)) .. " 秒后重试：" .. tostring(event.error)
+			else
+				-- Content/protocol error on the whole response: split batch down to single unit,
+				-- and only count toward quarantine once a single unit fails on the same frozen input.
+				local units = (batch and batch.units) or {}
+				if #units > 1 then
+					model.cluster_split_limit = math.max(1, math.floor(#units / 2))
+					model.flash = "归集响应无法解析，已拆小批次重试：" .. tostring(event.error)
+				elseif #units == 1 then
+					local unit = units[1]
+					local fkey = (batch.frozen_keys and batch.frozen_keys[unit.cluster_id]) or ""
+					local q = cluster.record_single_unit_failure(model, unit, fkey, tostring(event.error), now)
+					if q then
+						model.flash = "单条消息多次归集失败，已移入未判定：" .. tostring(event.error)
+						emit(out, { type = "save-now" })
+					else
+						model.flash = "主题聚类失败，将在下一次刷新时重试：" .. tostring(event.error)
+					end
+				else
+					model.flash = "主题聚类失败，将在下一次刷新时重试：" .. tostring(event.error)
+				end
+			end
 			topic.log(model, "AI", model.flash :: string)
 		else
 			local routes = event.routes or (type(event.result) == "table" and event.result.routes) or nil
-			local batch = event.batch or request.batch
-			local result = cluster.apply(model, batch, routes,
-				{ new_topic = topic.new, cfg = model.cfg, now = model.cfg.now })
-			if not clustered_ok(result) then
-				model.flash = tostring(type(result) == "table" and result.reason or "主题聚类结果已过期，未应用")
-			else
+			local result = cluster.apply_partial(model, batch, routes,
+				{ new_topic = topic.new, cfg = model.cfg, now = now })
+			if result.ok then
+				model.last_cluster_at = now
+				model.cluster_fail_streak = 0
+				model.cluster_split_limit = nil
+				if type(result.noise_items) == "table" and #result.noise_items > 0 then
+					emit(out, { type = "save-noise-bodies", items = result.noise_items })
+					cluster.prune(model, now, tonumber(model.cfg.settings.lookback_days) or 0)
+				end
 				topic.apply_rules(model)
 				reconcile_blocked(model)
 				reselect(model, nil)
 				emit(out, { type = "save-now" })
+			else
+				for _, failure in result.failed or {} do
+					if failure.kind == "content" and #batch.units > 1 then
+						model.cluster_split_limit = math.max(1, math.floor(#batch.units / 2))
+						break
+					end
+				end
+				model.cluster_fail_streak = (model.cluster_fail_streak or 0) + 1
+				model.flash = tostring(type(result) == "table" and result.reason or "主题聚类结果已过期，未应用")
+				local persisted = (type(result.quarantined) == "table" and #result.quarantined > 0)
+					or (type(result.recorded) == "table" and #result.recorded > 0)
+				if persisted then
+					emit(out, { type = "save-now" })
+				end
 			end
 		end
+	elseif ty == "correct-message" then
+		if not correct_message(model, event, out) then return out, false end
+	elseif ty == "retry-quarantined" then
+		if not retry_quarantined(model, event.id, out) then return out, false end
+	elseif ty == "review-body" then
+		if not apply_review_body(model, event) then return out, false end
+	elseif ty == "complete-onboarding" then
+		-- Consent is applied atomically: scope, whitelist and lookback live in one
+		-- edit, only then does the first consented read start. The identity-only
+		-- scan already in flight is invalidated so its answer cannot race this one.
+		local settings = model.cfg.settings
+		local function apply(id: string, value: any)
+			local coerced = schema.coerce(id, value)
+			if settings[id] ~= coerced then
+				settings[id] = coerced
+				emit(out, { type = "setting", id = id, value = coerced })
+			end
+		end
+		if type(event.chat_scope) == "string" then apply("chat_scope", event.chat_scope) end
+		if type(event.chat_whitelist) == "string" then apply("chat_whitelist", event.chat_whitelist) end
+		if type(event.lookback_days) == "number" then apply("lookback_days", event.lookback_days) end
+		model.onboarding_done = true
+		model.loaded = true
+		topic.apply_rules(model)
+		invalidate_clusters(model)
+		reconcile_blocked(model)
+		model.fetch_gen = next_gen(model)
+		model.loading, model.loading_more = false, false
+		emit(out, { type = "save-now" })
+		refresh(model, false, out)
+	elseif ty == "skip-onboarding" then
+		-- Skipping means an explicit empty whitelist, not "read every group".
+		local settings = model.cfg.settings
+		if settings.chat_scope ~= "whitelist" then
+			settings.chat_scope = "whitelist"
+			emit(out, { type = "setting", id = "chat_scope", value = "whitelist" })
+		end
+		if settings.chat_whitelist ~= "" then
+			settings.chat_whitelist = ""
+			emit(out, { type = "setting", id = "chat_whitelist", value = "" })
+		end
+		model.onboarding_done = true
+		model.loaded = true
+		topic.apply_rules(model)
+		invalidate_clusters(model)
+		reconcile_blocked(model)
+		model.fetch_gen = next_gen(model)
+		model.loading, model.loading_more = false, false
+		emit(out, { type = "save-now" })
+		refresh(model, false, out)
+	elseif ty == "clear-auth-pause" then
+		if not model.cluster_auth_paused then return out, false end
+		model.cluster_auth_paused = nil
+		model.cluster_backoff_until = nil
+		model.cluster_backoff_step = nil
+		model.flash = "已恢复归集调度"
+		emit(out, { type = "save-now" })
 	elseif ty == "context-prepared" and m then
 		local c = status.task_context(m)
 		if not c or c.phase ~= "model" or c.gen ~= event.gen or c.revision ~= event.revision then return out, false end

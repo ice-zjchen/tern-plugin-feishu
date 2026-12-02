@@ -2,9 +2,9 @@
 local tern = require("tern")
 local runtime = require("./runtime")
 
--- Background work starts with the plugin; a broken snapshot is reported when a
--- workbench opens and retries the start.
-pcall(runtime.start)
+-- Register the block before starting IO; loading must not wait for storage or
+-- background services. A broken snapshot is reported when a workbench opens.
+tern.timer(1, function() pcall(runtime.start) end)
 
 tern.block.define("inbox", {
 	font = "sans",

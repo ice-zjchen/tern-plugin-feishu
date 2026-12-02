@@ -350,12 +350,17 @@ t.test("related settled topics and route hints are validated and stored", functi
 	assert(m.pending_clusters[bad] ~= nil)
 end)
 
-t.test("prune keeps receipts through the lookback and drops older ones", function()
+t.test("receipt count evicts the oldest only outside lookback; a quiet installation keeps its index", function()
 	local m = model()
 	m.noise_receipts = {
 		recent = "2026-11-24 09:00:00",
 		old = "2026-01-01 09:00:00",
 	}
+	cluster.prune(m, NOW, 2)
+	assert(m.noise_receipts.old ~= nil)
+	for i = 1, cluster.MAX_NOISE_RECEIPTS do
+		m.noise_receipts["m" .. tostring(i)] = m.noise_receipts.recent
+	end
 	cluster.prune(m, NOW, 2)
 	assert(m.noise_receipts.recent ~= nil)
 	t.eq(m.noise_receipts.old, nil)

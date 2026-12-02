@@ -915,4 +915,75 @@ t.test("a repeated current state never badges; a real reversal does", function()
 	t.eq(settled.summary, "发布完成")
 end)
 
+t.test("remove_message releases checked ownership but never a cited message", function()
+	local s = model()
+	local made = add_topic(s, "m1")
+	made.checked = { { id = "m9", chat_id = "c1", chat_name = "群一", time = "2026-11-01 10:00", judged_at = NOW } }
+	-- A checked locator is ownership even when the body was never cached.
+	t.eq(topic.remove_message(s, made.id, "c1", "m9"), true)
+	t.eq(made.checked, nil)
+	t.eq(topic.remove_message(s, made.id, "c1", "missing"), false)
+	-- A message cited by progress cannot leave: its claim would lose support.
+	made.progress = { { summary = "已确认", at = "2026-11-01 10:00", evidence = { { chat_id = "c1", message_id = "m1" } }, seq = 1 } }
+	made.progress_seq = 1
+	t.eq(topic.remove_message(s, made.id, "c1", "m1"), false)
+	t.eq(made.buckets["c1"] ~= nil, true)
+end)
+
+t.test("a dormant topic stops once when every source exits and keeps its state", function()
+	local s = model()
+	s.cfg.settings.dormant_days = 7
+	s.cfg.settings.chat_scope = "whitelist"
+	s.cfg.settings.chat_whitelist = "c1"
+	local made = add_topic(s, "m1")
+	made.checked = { { id = "m1", chat_id = "c1", chat_name = "群一", time = "2026-11-01 10:00", judged_at = NOW } }
+	made.progress = { { summary = "已确认", at = "2026-11-01 10:00", evidence = { { chat_id = "c1", message_id = "m1" } }, seq = 1 } }
+	made.progress_seq = 1
+	made.read_progress = 1
+	made.buckets["c1"].watermark = "w1"
+	made.dormant_at = "2026-11-08T10:00:00Z"
+
+	-- The whitelist no longer covers the topic's only source.
+	s.cfg.settings.chat_whitelist = "other"
+	local r1 = topic.expire_dormant(s, NOW + 10 * 86400)
+	t.eq(r1.stopped, 1)
+	t.eq(r1.dormant, 0)
+	t.eq(made.observation_stopped, true)
+	-- A quiet topic's original dormancy time, bookmarks and progress are intact.
+	t.eq(made.dormant_at, "2026-11-08T10:00:00Z")
+	t.eq(made.read_progress, 1)
+	t.eq(made.progress_seq, 1)
+	local trail = assert(made.progress)
+	t.eq(#trail, 1)
+	t.eq(made.buckets["c1"].watermark, "w1")
+
+	-- Re-running never re-stops or rewrites anything.
+	local r2 = topic.expire_dormant(s, NOW + 11 * 86400)
+	t.eq(r2.stopped, 0)
+	t.eq(r2.dormant, 0)
+	t.eq(made.observation_stopped, true)
+	t.eq(made.dormant_at, "2026-11-08T10:00:00Z")
+end)
+
+t.test("a hidden topic whose chats are rule-hidden also stops exactly once", function()
+	local s = model()
+	local made = add_topic(s, "m1")
+	made.dormant_at = "2026-11-08T10:00:00Z"
+	s.cfg.rules["c1"] = { mode = "hide", name = "群一" }
+	topic.apply_rules(s)
+	t.eq(made.hidden, true)
+	t.eq(made.observation_stopped, nil)
+	local r1 = topic.expire_dormant(s, NOW + 10 * 86400)
+	t.eq(r1.stopped, 1)
+	t.eq(made.observation_stopped, true)
+	t.eq(made.dormant_at, "2026-11-08T10:00:00Z")
+	local r2 = topic.expire_dormant(s, NOW + 11 * 86400)
+	t.eq(r2.stopped, 0)
+	-- Removing the rule revives nothing by itself: stopped stays until evidence.
+	s.cfg.rules = {}
+	local r3 = topic.expire_dormant(s, NOW + 12 * 86400)
+	t.eq(r3.stopped, 0)
+	t.eq(made.observation_stopped, true)
+end)
+
 t.done()

@@ -5,6 +5,7 @@ local tern = require("tern")
 local update = require("../core/update")
 local views = require("../core/views")
 local snapshot = require("../core/snapshot")
+local chunker = require("../core/chunker")
 local ai = require("../services/ai")
 local lark = require("../services/lark")
 local store = require("../services/store")
@@ -146,21 +147,58 @@ execute = function(rt, effect)
 	if NEEDS_PANE[ty] and not cx then return end
 	if ty == "save" then store.save(rt.model)
 	elseif ty == "save-now" then store.save_now(rt.model)
+	elseif ty == "expire-noise-bodies" then store.expire_noise(rt.model.cfg.now)
+	elseif ty == "save-noise-bodies" then
+		-- This cache is independent of the snapshot transaction below.
+		store.save_noise_bodies(effect.items, rt.model.cfg.now)
+	elseif ty == "review-body" then
+		local id, chat_id = effect.message_id, effect.chat_id
+		local function finish(message, err)
+			dispatch(rt, { type = "review-body", gen = effect.gen, message_id = id, message = message, error = err })
+		end
+		if not effect.reread then
+			local body, reason = store.noise_body(id, rt.model.cfg.now)
+			if body and chat_id and chat_id ~= "" and body.chat_id ~= chat_id then
+				finish(nil, "当前无法核实原文：缓存会话不匹配。")
+			elseif body then
+				finish(body, nil)
+			else
+				finish(nil, if reason == "expired" then "正文已超过 7 天保留期。" else "未保留正文（旧版未缓存或已淘汰）。")
+			end
+		else
+			local profile = settings.get("cli_profile")
+			lark.message(id, function(raw, err)
+				if not alive(rt) then return end
+				if settings.get("cli_profile") ~= profile then
+					finish(nil, "账号已切换，请重新读取。")
+				elseif err or not raw or raw.deleted or raw.message_id ~= id or not raw.chat_id
+					or (chat_id and chat_id ~= "" and raw.chat_id ~= chat_id) then
+					finish(nil, "当前无法核实原文" .. (if err then "：" .. err else "。"))
+				else
+					finish(chunker.pending(raw, { chat_id = raw.chat_id, chat_name = raw.chat_name or raw.chat_id,
+						chat_type = raw.chat_type or "group", me = rt.model.me, generation = 0 }), nil)
+				end
+			end)
+		end
 	elseif ty == "setting" then settings.set(effect.id, effect.value)
 	elseif ty == "rule" then settings.set_rule(effect.chat_id, effect.rule)
 	elseif ty == "open" then cx:open(effect.url)
 	elseif ty == "toast" then cx:toast("error", effect.title, effect.detail or "")
 	elseif ty == "focus" then
-		local id = if effect.mode == "setting" then ids.field_control_id(effect.setting) else tern.json.null
+		local id = tern.json.null
+		if effect.mode == "setting" then
+			id = if effect.setting == "chat_whitelist" and rt.model.page ~= "settings" and not rt.model.onboarding_done
+				then "main.onboard.groups.f_chat_whitelist.wrap.c" else ids.field_control_id(effect.setting)
+		end
 		cx:frame({ { "focus", id } })
 	elseif ty == "fetch" then
 		fetch.run(effect, function(event)
 			dispatch(rt, event)
 		end)
 	elseif ty == "cluster" then
-		topicizer.run(effect.batch, function(w) notice(rt, w) end, function(routes, cost, err)
+		topicizer.run(effect.batch, function(w) notice(rt, w) end, function(routes, cost, err, error_kind, retry_after)
 			dispatch(rt, { type = "clustered", gen = effect.gen, batch = effect.batch,
-				routes = routes, cost = cost, error = err })
+				routes = routes, cost = cost, error = err, error_kind = error_kind, retry_after = retry_after })
 		end)
 	elseif ty == "chat-settings" then
 		lark.chat_settings(effect.ids, function(found, err)
@@ -237,7 +275,14 @@ local function failed_effect(rt, effect, err)
 		cluster = "clustered", prepare = "prepared", context = "context-prepared" })[ty]
 	if event_type then
 		dispatch(rt, { type = event_type, id = effect.id, target_id = effect.target_id, gen = effect.gen, revision = effect.revision,
-			latest = effect.latest, batch = effect.batch, error = tostring(err), found = {}, added = effect.added })
+			latest = effect.latest, batch = effect.batch, error = tostring(err), found = {}, added = effect.added,
+			error_kind = if ty == "cluster" then "service" else nil })
+	elseif ty == "expire-noise-bodies" then
+		notice(rt, "清理过期忽略正文失败：" .. tostring(err))
+	elseif ty == "save-noise-bodies" then
+		notice(rt, "忽略收据已保留，正文缓存写入失败：" .. tostring(err))
+	elseif ty == "review-body" then
+		dispatch(rt, { type = "review-body", message_id = effect.message_id, gen = effect.gen, error = "当前无法核实原文：" .. tostring(err) })
 	elseif ty == "image" then dispatch(rt, { type = "image", key = effect.key, error = tostring(err) })
 	elseif ty == "write-task" then
 		dispatch(rt, { type = "task-write-failed", id = effect.id, revision = effect.revision, error = tostring(err) })
@@ -284,7 +329,13 @@ end
 function runtime.start()
 	if active then return active end
 	local cfg = config()
-	local model = store.load(cfg) or snapshot.empty(cfg)
+	local loaded, migrated = store.load(cfg)
+	-- Before P0, the persisted name mentions_only included DMs and stars.
+	if migrated and cfg.settings.chat_scope == "mentions_only" then
+		settings.set("chat_scope", "strong_signals")
+		cfg.settings.chat_scope = "strong_signals"
+	end
+	local model = loaded or snapshot.empty(cfg)
 	local ids = {}; for _, m in model.topics do table.insert(ids, m.id) end
 	bridge.migrate(ids)
 	-- Recover a publication interrupted before task-written reached the snapshot;

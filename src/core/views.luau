@@ -5,8 +5,10 @@
 -- profile-scoped slice of explicit command topics, not a stage.
 local types = require("./types")
 local topic_lib = require("./topic")
+local time = require("../shared/time")
 
 type Topic = types.Topic
+type Model = types.Model
 type ProgressEntry = types.ProgressEntry
 
 local views = {}
@@ -160,7 +162,7 @@ end
 
 -- The observed list feeds the window, independent of any stored view name.
 function views.observed(topics: { Topic }, filter: string?, person: string?): { Topic }
-	return views.visible(topics, { view = "observed", filter = filter or "all", person = person })
+return views.visible(topics, { view = "observed", filter = filter or "all", person = person })
 end
 
 -- How many topics each shelf holds under the same source filter. The shelf is
@@ -257,6 +259,249 @@ function views.tab_name(topics: { Topic }, loading: boolean, problem: string?): 
 	end
 	local counts = views.counts(topics)
 	return "飞书｜" .. (if counts.observed > 0 then "观测" .. tostring(counts.observed) else "暂无议题")
+end
+
+export type SourceHealth = {
+	chat_id: string,
+	chat_name: string,
+	start: string?,
+	watermark: string?,
+	error: string?,
+	pending_count: number,
+	stopped: boolean,
+}
+
+export type PipelineHealth = {
+	scope: string,
+	needs_onboarding: boolean,
+	pending_count: number,
+	last_cluster_at: number?,
+	fail_streak: number,
+	undecided_count: number,
+	auth_paused: string?,
+	backoff_until: number?,
+	partial_failure: boolean,
+	sources: { SourceHealth },
+}
+
+export type TopicCoverage = {
+	covered_until: string?,
+	start: string?,
+	all_stopped: boolean,
+	has_gaps: boolean,
+	gaps: { { chat_id: string, chat_name: string, watermark: string?, error: string? } },
+	pending_by_source: { { chat_id: string, chat_name: string, count: number } },
+	stopped_sources: { { chat_id: string, chat_name: string } },
+	undecided_count: number,
+	sources: { { chat_id: string, chat_name: string, watermark: string?, start: string?, error: string? } },
+}
+
+-- Display names for the observation scope. `strong_signals` is the legacy
+-- upgraded scope (@/DM/star per source switches); `mentions_only` is the strict
+-- personal-mention scope. An empty whitelist means no group was selected yet.
+local SCOPE_LABELS = {
+	mentions_only = "仅检查提及你的消息",
+	strong_signals = "仅强信号",
+	recent_active = "最近活跃",
+	all_unmuted = "非免打扰会话",
+	whitelist = "指定会话",
+}
+
+function views.scope_choice_label(scope: any): string
+	return SCOPE_LABELS[tostring(scope or "mentions_only")] or tostring(scope)
+end
+
+function views.scope_label(scope: any, whitelist: any): string
+	local key = tostring(scope or "mentions_only")
+	if key == "whitelist" and not string.find(tostring(whitelist or ""), "%S") then
+		return "尚未选择观测群"
+	end
+	return views.scope_choice_label(key)
+end
+
+-- Whether this scope paginates chat history and therefore has per-source
+-- watermarks. Identity-only scopes are search hits, not covered history.
+function views.history_scope(scope: any): boolean
+	return scope ~= "mentions_only" and scope ~= "strong_signals"
+end
+
+-- One coverage timestamp in local display; nil when the boundary is unknown.
+function views.coverage_time(iso: string?): string?
+	if not iso or iso == "" then return nil end
+	local at = time.parse_iso(iso)
+	if not at then return iso end
+	return os.date("%m-%d %H:%M", at) :: string
+end
+
+local function pending_counts_by_chat(model: Model): ({ [string]: number }, number)
+	local by_chat: { [string]: number } = {}
+	local total = 0
+	for _, pending in model.pending_clusters or {} do
+		local n = #(pending.messages or {})
+		if n > 0 then
+			by_chat[pending.chat_id] = (by_chat[pending.chat_id] or 0) + n
+			total += n
+		end
+	end
+	return by_chat, total
+end
+
+-- Consent gate: only the explicit marker decides. Never inferred from scope,
+-- whitelist or topic count, so editing settings or receiving a bot topic before
+-- consent cannot authorize a background read. Cheap: no coverage derivation.
+function views.needs_onboarding(model: Model): boolean
+	return model.onboarding_done ~= true
+end
+
+-- Pure top-bar health derivation: never hides backlog or partial source failures
+-- behind another source's success timestamp.
+function views.pipeline_health(model: Model): PipelineHealth
+	local settings: { [string]: any } = model.cfg.settings or {}
+	local scope = tostring(settings.chat_scope or "mentions_only")
+	local by_chat, total_pending = pending_counts_by_chat(model)
+	local undecided = 0
+	for _ in model.quarantined or {} do undecided += 1 end
+
+	local sources: { SourceHealth } = {}
+	local seen_chats: { [string]: boolean } = {}
+	local has_ok, has_err = false, false
+
+	for chat_id, cov in model.source_coverage or {} do
+		seen_chats[chat_id] = true
+		local stopped = cov.stopped == true or not topic_lib.monitored_chat(model, chat_id, cov.chat_name)
+		local wm = cov.watermark or (model.chat_watermarks and model.chat_watermarks[chat_id])
+		if not stopped then
+			if cov.error and cov.error ~= "" then has_err = true
+			elseif wm and wm ~= "" then has_ok = true end
+		end
+		table.insert(sources, {
+			chat_id = chat_id,
+			chat_name = cov.chat_name or chat_id,
+			start = cov.start,
+			watermark = wm,
+			error = cov.error,
+			pending_count = by_chat[chat_id] or 0,
+			stopped = stopped,
+		})
+	end
+	for chat_id, wm in model.chat_watermarks or {} do
+		if not seen_chats[chat_id] then
+			seen_chats[chat_id] = true
+			local stopped = not topic_lib.monitored_chat(model, chat_id, nil)
+			if not stopped and wm ~= "" then has_ok = true end
+			table.insert(sources, {
+				chat_id = chat_id,
+				chat_name = chat_id,
+				start = nil,
+				watermark = wm,
+				error = nil,
+				pending_count = by_chat[chat_id] or 0,
+				stopped = stopped,
+			})
+		end
+	end
+	table.sort(sources, function(a: SourceHealth, b: SourceHealth): boolean
+		return a.chat_name < b.chat_name
+	end)
+
+	local needs_onboarding = views.needs_onboarding(model)
+
+	return {
+		scope = scope,
+		needs_onboarding = needs_onboarding,
+		pending_count = total_pending,
+		last_cluster_at = model.last_cluster_at,
+		fail_streak = model.cluster_fail_streak or 0,
+		undecided_count = undecided,
+		auth_paused = model.cluster_auth_paused,
+		backoff_until = model.cluster_backoff_until,
+		partial_failure = has_ok and has_err,
+		sources = sources,
+	}
+end
+
+-- Per-topic coverage boundary: minimum continuous watermark across currently
+-- monitored sources, plus explicit gaps, pending backlog, and stopped sources.
+-- Never backfills coverage from message timestamps.
+function views.topic_coverage(model: Model, t: Topic): TopicCoverage
+	local by_chat = pending_counts_by_chat(model)
+	local gaps: { { chat_id: string, chat_name: string, watermark: string?, error: string? } } = {}
+	local pending_list: { { chat_id: string, chat_name: string, count: number } } = {}
+	local stopped_list: { { chat_id: string, chat_name: string } } = {}
+	local source_list: { { chat_id: string, chat_name: string, watermark: string?, start: string?, error: string? } } = {}
+	local min_epoch: number? = nil
+	local min_wm: string? = nil
+	local max_start: number? = nil
+	local max_start_wm: string? = nil
+	local monitored_count = 0
+	local has_unknown_wm = false
+
+	local topic_chats: { [string]: boolean } = {}
+	local history_scope = views.history_scope(model.cfg.settings.chat_scope)
+	for chat_id, bucket in t.buckets do
+		topic_chats[chat_id] = true
+		local name = if bucket.chat_name ~= "" then bucket.chat_name else chat_id
+		if not topic_lib.monitored_chat(model, chat_id, name) then
+			table.insert(stopped_list, { chat_id = chat_id, chat_name = name })
+			continue
+		end
+		monitored_count += 1
+		local pcount = by_chat[chat_id] or 0
+		if pcount > 0 then
+			table.insert(pending_list, { chat_id = chat_id, chat_name = name, count = pcount })
+		end
+		if not history_scope then continue end
+		local cov = model.source_coverage and model.source_coverage[chat_id]
+		local wm = (cov and cov.watermark) or (model.chat_watermarks and model.chat_watermarks[chat_id])
+		local err = cov and cov.error
+		table.insert(source_list, {
+			chat_id = chat_id, chat_name = name, watermark = wm,
+			start = cov and cov.start, error = if err and err ~= "" then err else nil,
+		})
+		if cov and cov.start then
+			local at = time.parse_iso(cov.start)
+			if at and (max_start == nil or at > (max_start :: number)) then
+				max_start = at
+				max_start_wm = cov.start
+			end
+		end
+		if err and err ~= "" then
+			table.insert(gaps, { chat_id = chat_id, chat_name = name, watermark = wm, error = err })
+		end
+		if wm and wm ~= "" then
+			local at = time.parse_iso(wm) or time.parse(wm)
+			if at and (min_epoch == nil or at < (min_epoch :: number)) then
+				min_epoch = at
+				min_wm = wm
+			end
+		else
+			has_unknown_wm = true
+			if not (err and err ~= "") then
+				table.insert(gaps, { chat_id = chat_id, chat_name = name, watermark = nil, error = nil })
+			end
+		end
+	end
+
+	local undecided = 0
+	for _, q in model.quarantined or {} do
+		if q.topic_id == t.id or (q.unit and topic_chats[q.unit.chat_id]) then
+			undecided += 1
+		end
+	end
+
+	table.sort(source_list, function(a: any, b: any): boolean return a.chat_id < b.chat_id end)
+	local disjoint = max_start ~= nil and min_epoch ~= nil and max_start > min_epoch
+	return {
+		covered_until = if has_unknown_wm or disjoint or monitored_count == 0 then nil else min_wm,
+		start = if disjoint or monitored_count == 0 then nil else max_start_wm,
+		all_stopped = monitored_count == 0 and #stopped_list > 0,
+		has_gaps = #gaps > 0 or has_unknown_wm or disjoint,
+		gaps = gaps,
+		pending_by_source = pending_list,
+		stopped_sources = stopped_list,
+		undecided_count = undecided,
+		sources = source_list,
+	}
 end
 
 return views

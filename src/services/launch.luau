@@ -105,6 +105,12 @@ function launch.path(): string
 	return table.concat(dirs, ":")
 end
 
+-- Child tools select the user's CLI profile without changing CLI global state.
+-- An empty value clears an inherited selector and uses CLI's persisted default.
+function launch.environment(): { [string]: string }
+	return { PATH = launch.path(), LARKSUITE_CLI_PROFILE = settings.get("cli_profile") }
+end
+
 -- The confirmed request owns the directory field and its frozen default.
 -- Neither Markdown nor third-party message context selects an execution cwd.
 function launch.task_workspace(workspace: string, default: string): string

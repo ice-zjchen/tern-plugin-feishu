@@ -191,13 +191,13 @@ end
 
 -- Narrow/tablet: an entry line, not a second transcript. 「查看原始消息」 always
 -- opens the overlay, even for a single message, so a phone never hides evidence.
-function thread.evidence_entry(_model: any, topic: any): any
+function thread.evidence_entry(model: any, topic: any): any
 	local entries = evidence.entries(topic)
 	local total = #entries
 	local latest = evidence.latest(entries)
 	local actions: { any } = {
-		ui.button("查看原始消息", {
-			key = "open", size = "sm", variant = "quiet",
+		ui.button(if model.dialog == topic.id then "正在查看原始消息" else "查看原始消息", {
+			key = "open", size = "sm", variant = "quiet", on = model.dialog == topic.id,
 			title = "打开原始消息，可按群分组或按时间线查看",
 			actions = { click = "open-thread" },
 		}),

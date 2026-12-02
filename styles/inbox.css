@@ -142,6 +142,51 @@
 	[data-role='fl.field.input'] { flex: 1 1 auto; }
 }
 
+/* Pipeline health: source scope, waiting messages, failure streak and coverage
+   boundaries. Always visible, one padded line until the sources are expanded. */
+[data-surface='plugin.tern-plugin-feishu.inbox'] {
+	[data-role='fl.health.strip'] { flex: 0 0 auto; padding: 6px 16px; border-bottom: 1px solid var(--fl-line); row-gap: 6px; }
+	[data-role='fl.health'] { align-items: center; column-gap: 10px; row-gap: 4px; font-size: 12px; min-width: 0; }
+	[data-role='fl.health.scope.toggle'] { font-size: 12px; font-weight: 600; min-height: 26px; padding: 2px 8px; }
+	[data-role='fl.health.sources'] { row-gap: 3px; padding: 4px 0 2px; max-height: 12em; overflow: auto; }
+	[data-role='fl.health.source'], [data-role='fl.health.empty'] { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+
+	[data-role='fl.review.home'] { flex: 0 1 auto; min-height: 0; overflow: hidden auto; border-bottom: 1px solid var(--fl-line); }
+	[data-role='fl.review.bar'] { padding: 6px 16px; align-items: center; }
+	[data-role='fl.review.toggle'] { font-size: 12px; }
+	[data-role='fl.review.hint'] { font-size: 12px; }
+	[data-role='fl.review'] .sf-section { padding: 0 16px; }
+	[data-role='fl.review'] .sf-section-body { max-height: 20em; overflow: auto; }
+	[data-role='fl.review.home'] { padding: 6px 12px 8px; row-gap: 8px; }
+	[data-role='fl.review.section.title'] { font-size: 12px; font-weight: 600; padding-top: 4px; }
+	[data-role='fl.review.ignored'], [data-role='fl.review.quarantine'], [data-role='fl.review.unchanged'] { row-gap: 8px; }
+	[data-role='fl.review.item'] { padding: 8px 10px; border: 1px solid var(--fl-line); border-radius: 8px; row-gap: 4px; min-width: 0; }
+	[data-role='fl.review.item'] [data-role='fl.review.summary'] { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+	[data-role='fl.review.meta'], [data-role='fl.review.note'], [data-role='fl.review.reason'],
+	[data-role='fl.review.body'], [data-role='fl.review.empty'] { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+	[data-role='fl.review.body.missing'], [data-role='fl.review.body.unavailable'], [data-role='fl.review.status.missing'] { color: var(--sf-c-warning, inherit); }
+	[data-role='fl.review.actions'], [data-role='fl.review.targets'] { align-items: center; column-gap: 6px; row-gap: 6px; flex-wrap: wrap; }
+	[data-role='fl.review.pick'] { padding: 10px 12px; border: 1px solid var(--fl-line); border-radius: 8px; row-gap: 8px; }
+	[data-role='fl.review.pick.title'] { font-size: 13px; font-weight: 600; }
+	[data-role='fl.review.pick.hint'], [data-role='fl.review.pick.footer'] { font-size: 12px; }
+
+	/* Before consent: the identity and the two choices, nothing else. */
+	[data-role='fl.onboard'] { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 28px; row-gap: 14px; max-width: 760px; width: 100%; }
+	[data-role='fl.onboard.identity'] { font-size: 16px; }
+	[data-role='fl.onboard.hint'], [data-role='fl.onboard.note'], [data-role='fl.onboard.whitelist-hint'], [data-role='fl.onboard.since'] { font-size: 13px; line-height: 1.6; }
+	[data-role='fl.onboard.groups'], [data-role='fl.onboard.window'] { row-gap: 8px; padding: 12px 14px; border: 1px solid var(--fl-line); border-radius: 10px; }
+	[data-role='fl.onboard.scopes'], [data-role='fl.onboard.starts'] { align-items: center; column-gap: 6px; row-gap: 6px; }
+	[data-role='fl.onboard.scope'], [data-role='fl.onboard.scope.current'],
+	[data-role='fl.onboard.start'], [data-role='fl.onboard.start.current'] { font-size: 13px; min-height: 32px; }
+	[data-role='fl.onboard.scope.current'], [data-role='fl.onboard.start.current'] { font-weight: 600; background: var(--l2); }
+	[data-role='fl.onboard.actions'] { align-items: center; column-gap: 8px; row-gap: 8px; }
+
+	[data-role='fl.coverage'] { padding: 12px 14px; border: 1px solid var(--fl-line); border-radius: 10px; row-gap: 4px; }
+	[data-role='fl.coverage.title'] { font-size: 13px; font-weight: 600; }
+	[data-role='fl.coverage.boundary'], [data-role='fl.coverage.gap'], [data-role='fl.coverage.pending'],
+	[data-role='fl.coverage.stopped'], [data-role='fl.coverage.undecided'], [data-role='fl.coverage.note'] { font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+}
+
 /* A phone: the list or one topic on the whole pane, filters on their own
    scrolling line and no key hints. Type follows a mobile scale (16px body,
    14px secondary, 13px captions); every control is at least 44px with 8px
@@ -167,6 +212,13 @@
 	[data-role='fl.nav.row'] { justify-content: space-between; gap: 4px; }
 	[data-role='fl.nav.row'] .sf-button { font-size: 14px; padding: 4px 6px; }
 	[data-role='fl.notice'] { padding: 10px 16px; font-size: 14px; }
+	[data-role='fl.health.strip'] { padding: 4px 12px; }
+	[data-role='fl.health'] { font-size: 13px; }
+	[data-role='fl.health.sources'] { max-height: 8em; }
+	[data-role='fl.review'] .sf-section-body { max-height: 14em; }
+	[data-role='fl.onboard'] { padding: 16px; row-gap: 12px; }
+	[data-role='fl.onboard.identity'] { font-size: 17px; }
+	[data-role='fl.onboard.groups'], [data-role='fl.onboard.window'] { padding: 12px; }
 	[data-role='fl.bar.reader'] { padding: 8px 12px; align-items: center; column-gap: 8px; border-bottom: 1px solid var(--fl-line); }
 	[data-role='fl.reader.position'] { flex: 1 1 auto; min-width: 0; text-align: center; font-size: 13px; }
 

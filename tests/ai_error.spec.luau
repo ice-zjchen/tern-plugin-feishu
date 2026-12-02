@@ -18,4 +18,17 @@ t.test("other process errors keep their original concise formatting", function()
 	t.eq(ai_error.exit(1, string.rep("x", 400)), "AI 程序退出码 1：" .. string.rep("x", 300))
 end)
 
+t.test("retry delay reads a Retry-After header or a retry-after sentence in seconds", function()
+	t.eq(ai_error.retry_after("HTTP 429 Too Many Requests\nRetry-After: 30"), 30)
+	t.eq(ai_error.retry_after("rate limit; retry-after=15"), 15)
+	t.eq(ai_error.retry_after("server busy, please retry after 12s"), 12)
+	t.eq(ai_error.retry_after("retry_after: 7"), 7)
+	local now = 1445412450 -- 2015-10-21 07:27:30 UTC
+	t.eq(ai_error.retry_after("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT", now), 30)
+	t.eq(ai_error.retry_after("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT", now + 60), nil)
+	t.eq(ai_error.retry_after("Retry-After: 0"), nil)
+	t.eq(ai_error.retry_after("no hint here"), nil)
+	t.eq(ai_error.retry_after(nil), nil)
+end)
+
 t.done()

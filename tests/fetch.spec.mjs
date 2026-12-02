@@ -203,6 +203,7 @@ eq(call.query.start, time.parse_iso("2026-11-25T08:00:00Z") - 1)
 local page
 for _, event in events do if event.type == "fetch-page" then page = event end end
 assert(page and page.watermark)
+eq(page.start, time.iso_utc(call.query.start))
 eq(page.watermark, time.iso_utc(call.query.finish))
 `);
 
@@ -246,9 +247,10 @@ assert(page.error and string.find(page.error, "thread_id", 1, true))
 eq(page.watermark, nil)
 `);
 
-check('mentions-only scope never lists chats and merges only search supplements', `
-scripted.search = { { data = { messages = { { message_id = "m1", chat_id = "oc_x", chat_name = "研发", chat_type = "group", sender = { id = "ou_a", name = "甲" }, content = "@我 请看", create_time = "2026-11-25 09:00:00" } }, has_more = false } } }
-local events = run(request({ settings = settings({ chat_scope = "mentions_only" }), pending_members = { old = "oc_x:old" }, seen = { skip = { chat_id = "oc_x", time = "2026-11-25 08:00:00" } } }))
+check('mentions-only collects personal mentions, not DMs, starred senders or unmentioned thread replies', `
+scripted.search = { { data = { messages = { { message_id = "m1", chat_id = "oc_x", chat_name = "研发", chat_type = "group", mentions = {{id="ou_me"}}, sender = { id = "ou_a", name = "甲" }, content = "@我 请看", create_time = "2026-11-25 09:00:00", thread_replies = {{message_id="m2",content="收到"}} } }, has_more = false } } }
+local events = run(request({ settings = settings({ chat_scope = "mentions_only", source_dm = true, source_star = true }), stars = {{id="ou_a"}} }))
+eq(messages_of(events).m2, nil)
 local chat_calls = 0
 for _, call in calls do if call.kind == "chats" then chat_calls += 1 end end
 eq(chat_calls, 0)
@@ -260,6 +262,24 @@ assert(search)
 local page
 for _, event in events do if event.type == "fetch-search" then page = event end end
 assert(page and not page.error)
+`);
+
+check('before confirmation and after skipping, fetch obtains identity without reading chats or messages', `
+for _, req in {request({identity_only=true}), request({settings=settings({chat_scope="whitelist", chat_whitelist=" ， "})})} do
+ local events = run(req)
+ eq(#events, 1); eq(find(events, "fetched").me, "ou_me"); eq(#calls, 0)
+end
+`);
+
+check('first history retry starts at the original failed interval even after lookback moves', `
+scripted.chats = {{data={chats={{chat_id="c", name="群"}}, has_more=false}}}
+scripted.chat_messages = {{data={messages={},has_more=false}}}
+scripted.search = {{data={messages={},has_more=false}}}
+local start = "2026-01-01T11:00:00Z"
+local events = run(request({source_coverage={c={start=start, error="初次采集失败"}}}))
+local page = find(events, "fetch-page", "c")
+eq(page.start,start); assert(page.watermark)
+for _, call in calls do if call.kind=="chat_messages" then eq(call.query.start,time.parse_iso(start)) end end
 `);
 
 check('all_unmuted keeps its rotation cursor and excludes muted chats at the source', `
