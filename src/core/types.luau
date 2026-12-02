@@ -143,7 +143,7 @@ export type ProgressEvidence = { chat_id: string, message_id: string }
 export type ProgressEntry = { summary: string, at: string, evidence: { ProgressEvidence }, seq: number? }
 
 -- The reader's bookmarks over the observed feed. Shelf ids are storage format.
-export type Shelf = "all" | "following" | "shelved"
+export type Shelf = "all" | "following" | "shelved" | "history"
 -- `until_progress` is cleared by the next accepted change; `always` waits for an
 -- explicit restore. Persisted strings.
 export type Shelved = "until_progress" | "always"

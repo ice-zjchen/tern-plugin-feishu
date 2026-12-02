@@ -409,23 +409,26 @@ t.test("an in-flight cluster reply containing the command is invalidated, not ap
 	t.eq(unit ~= nil and #unit.messages == 1 and unit.messages[1].id == "om_other", true)
 end)
 
-t.test("facts expose the observed feed regardless of stored stage, excluding bot topics", function()
+t.test("facts expose the active feed with progress and route archived/quiet topics to history, excluding bot topics", function()
 	local s = model()
 	local a = add(s, "a", "2026-11-01 09:00:00")
 	a.buckets.chat.latest_time = "2026-11-01 09:00:00"
+	topic.commit_progress(a, { { summary = "进展 A", evidence = { { chat_id = "chat", message_id = "a" } } } })
 	local b = add(s, "b", "2026-11-01 11:00:00")
 	b.buckets.chat.latest_time = "2026-11-01 11:00:00"
+	topic.commit_progress(b, { { summary = "进展 B", evidence = { { chat_id = "chat", message_id = "b" } } } })
 	local c = add(s, "c", "2026-11-01 12:00:00")
 	c.buckets.chat.latest_time, c.disposition = "2026-11-01 12:00:00", "archived"
 	local d = add(s, "d", "2026-11-01 13:00:00")
 	d.buckets.chat.latest_time, d.disposition = "2026-11-01 13:00:00", "muted"
+	topic.commit_progress(d, { { summary = "进展 D", evidence = { { chat_id = "chat", message_id = "d" } } } })
 	local it = bot_turn(s)
 	s.view, s.filter = "fyi", "all"
 	local facts = update.facts(s)
-	t.eq(#facts.queue, 4)
-	t.eq(facts.queue[1].id, d.id); t.eq(facts.queue[2].id, c.id)
-	t.eq(facts.queue[3].id, b.id); t.eq(facts.queue[4].id, a.id)
+	t.eq(#facts.queue, 3)
+	t.eq(facts.queue[1].id, d.id); t.eq(facts.queue[2].id, b.id); t.eq(facts.queue[3].id, a.id)
 	for _, item in facts.queue do t.eq(item.id ~= it.id, true) end
+	t.eq(#views.visible(s.topics, { view = "observed", filter = "all", shelf = "history" }), 1)
 	t.eq(#views.visible(s.topics, { view = "bot", bot_profile = "dedicated" }), 1)
 	t.eq(#facts.filters, 4)
 end)
@@ -547,6 +550,8 @@ end)
 t.test("mark controls never select another row or mutate excluded topics", function()
 	local s = model()
 	local first, other, hidden = add(s, "first"), add(s, "other"), add(s, "hidden")
+	topic.commit_progress(first, { { summary = "进展1", evidence = { { chat_id = "chat", message_id = "first" } } } })
+	topic.commit_progress(other, { { summary = "进展2", evidence = { { chat_id = "chat", message_id = "other" } } } })
 	s.selected, hidden.hidden = first.id, true
 	action(s, "follow", other.id)
 	t.eq(other.followed, true); t.eq(s.selected, first.id); t.eq(s.reading, nil)

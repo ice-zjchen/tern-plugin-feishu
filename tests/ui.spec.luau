@@ -64,7 +64,8 @@ t.test("s cycles the shelf and wraps", function()
 	t.eq(input.key(model(), { text = "s" }).name, "shelf")
 	t.eq(input.key(model(), { text = "s" }).value, "following")
 	t.eq(input.key(model({ shelf = "following" }), { text = "s" }).value, "shelved")
-	t.eq(input.key(model({ shelf = "shelved" }), { text = "s" }).value, "all")
+	t.eq(input.key(model({ shelf = "shelved" }), { text = "s" }).value, "history")
+	t.eq(input.key(model({ shelf = "history" }), { text = "s" }).value, "all")
 end)
 
 t.test("the source control opens on demand and filter choices stay decodable", function()
@@ -245,19 +246,25 @@ t.test("a topic without recorded progress has none, and legacy states do not cre
 	t.eq(#views.progress(legacy), 0)
 end)
 
-t.test("the observed feed lists archived topics newest first and drops hidden ones", function()
+t.test("the active feed keeps live topics with progress and moves archived/quiet topics to history", function()
 	local old = topic({ id = "old", disposition = "archived", buckets = { c1 = bucket("c1", "群一", { message("m1", "c1") }, nil) } })
 	old.buckets.c1.latest_time = "2026-11-20 10:00"
-	local fresh = topic({ id = "fresh", buckets = { c1 = bucket("c1", "群一", { message("m2", "c1") }, nil) } })
+	local fresh = topic({
+		id = "fresh",
+		buckets = { c1 = bucket("c1", "群一", { message("m2", "c1") }, nil) },
+		progress = { { summary = "灰度已重启", at = "2026-11-26 10:00", seq = 1, evidence = { { chat_id = "c1", message_id = "m2" } } } },
+	})
 	fresh.buckets.c1.latest_time = "2026-11-26 10:00"
 	local hidden = topic({ id = "hidden", hidden = true, buckets = { c1 = bucket("c1", "群一", { message("m3", "c1") }, nil) } })
 	local bot = topic({ id = "bot", bot_profile = "profile", buckets = { c1 = bucket("c1", "群一", { message("m4", "c1") }, nil) } })
 	bot.buckets.c1.latest_time = "2026-11-26 11:00"
 	local listed: { any } = { old, fresh, hidden, bot }
 	local shown = views.observed(listed :: any, "all", nil)
-	t.eq(#shown, 2)
+	t.eq(#shown, 1)
 	t.eq(shown[1].id, "fresh")
-	t.eq(shown[2].id, "old")
+	local history = views.visible(listed :: any, { view = "observed", filter = "all", shelf = "history" })
+	t.eq(#history, 1)
+	t.eq(history[1].id, "old")
 	local counts = views.counts(listed :: any, "profile")
 	t.eq(counts.observed, 2)
 	t.eq(counts.bot, 1)

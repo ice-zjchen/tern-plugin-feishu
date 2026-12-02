@@ -41,7 +41,7 @@ schema.FIELDS = ({
 	{ id = "bot_profile", group = "sources", kind = "text", default = "", label = "@机器人 立即处理", hint = "专用机器人在 lark-cli 中的 profile 名；留空不启用。只处理你本人在群里 @机器人 的指令" },
 
 	{ id = "hide_atall", group = "filters", kind = "switch", default = false, label = "隐藏 @所有人", hint = "星标联系人发的也隐藏；同时 @我 的仍显示" },
-	{ id = "hide_bots", group = "filters", kind = "switch", default = false, label = "隐藏机器人消息", hint = "用户和未知身份不受影响" },
+	{ id = "hide_bots", group = "filters", kind = "switch", default = true, label = "隐藏机器人消息", hint = "默认过滤 CI/告警/审批机器人流水；用户和未知身份不受影响" },
 	{ id = "hide_muted", group = "filters", kind = "switch", default = false, label = "隐藏免打扰的群", hint = "含已关闭提醒的 @所有人；需读取群个人设置权限" },
 	{ id = "ignore_keywords", group = "filters", kind = "text", default = "", label = "按群名隐藏", hint = "逗号分隔的关键词，如 notify,告警" },
 

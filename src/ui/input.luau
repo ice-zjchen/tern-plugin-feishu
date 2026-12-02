@@ -30,7 +30,7 @@ local ROW_ACTIONS: { [string]: boolean } = {
 }
 
 -- Shelf ids in display order, for the keyboard cycle. Storage stays in core.
-local SHELVES = { "all", "following", "shelved" }
+local SHELVES = { "all", "following", "shelved", "history" }
 
 local function cycle_filter(model: any): string?
 	local list = views.FILTERS

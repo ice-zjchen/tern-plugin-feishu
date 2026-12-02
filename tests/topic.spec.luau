@@ -536,10 +536,12 @@ end)
 t.test("queue uses newest evidence across chats before priority, unread or local updates", function()
 	local s = model()
 	local old = add_topic(s, "old", { time = "2026-11-01 08:00" })
+	topic.commit_progress(old, { { summary = "旧进展", evidence = { { chat_id = "c1", message_id = "old" } } } })
 	judged(old, "deep")
 	old.is_read, old.updated_at = false, "2026-11-05 12:00"
 	local latest = add_topic(s, "latest", { time = "2026-11-01 07:00" })
 	topic.add_message(latest, message("later", { chat_id = "c2", time = "2026-11-02 09:00" }))
+	topic.commit_progress(latest, { { summary = "新进展", evidence = { { chat_id = "c2", message_id = "later" } } } })
 	judged(latest, "reply")
 	latest.is_read = true
 	local queue = views.visible(s.topics, { view = "pending" })
@@ -547,14 +549,18 @@ t.test("queue uses newest evidence across chats before priority, unread or local
 	t.eq(queue[2].id, old.id)
 end)
 
-t.test("views keep one observed feed and filter involvement over every lifecycle", function()
+t.test("views keep one observed feed and filter involvement over active topics with progress", function()
 	local s = model()
 	local direct = add_topic(s, "d", { mention = true })
+	topic.commit_progress(direct, { { summary = "d", evidence = { { chat_id = "c1", message_id = "d" } } } })
 	local ambient = add_topic(s, "a", { mention = false })
+	topic.commit_progress(ambient, { { summary = "a", evidence = { { chat_id = "c1", message_id = "a" } } } })
 	topic.add_message(direct, message("x", { chat_id = "c2", mention = true }), { trigger = true })
 	local muted = add_topic(s, "m", { mention = true })
+	topic.commit_progress(muted, { { summary = "m", evidence = { { chat_id = "c1", message_id = "m" } } } })
 	muted.disposition = "muted"
 	local pending = add_topic(s, "p", { mention = true })
+	topic.commit_progress(pending, { { summary = "p", evidence = { { chat_id = "c1", message_id = "p" } } } })
 	judged(pending, "reply")
 	local self_target = topic.ensure_target(pending, { chat_id = "c1", chat_name = "群一", reply_to_id = "p" })
 
@@ -759,21 +765,27 @@ end)
 t.test("shelf membership is orthogonal to source filters and time order", function()
 	local s = model()
 	local plain = add_topic(s, "plain", { time = "2026-11-01 10:00" })
+	topic.commit_progress(plain, { { summary = "普通进展", evidence = { { chat_id = "c1", message_id = "plain" } } } })
 	local followed = add_topic(s, "follow", { time = "2026-11-01 10:05", mention = true })
 	followed.followed = true
 	local collapsed = add_topic(s, "later", { time = "2026-11-01 10:10", mention = true })
 	collapsed.followed, collapsed.shelved = true, "always"
+	local quiet = add_topic(s, "quiet", { time = "2026-11-01 10:12" })
 	local hidden = add_topic(s, "hidden", { time = "2026-11-01 10:15", mention = true })
 	hidden.hidden, hidden.followed = true, true
 	local protected = add_topic(s, "bot", { time = "2026-11-01 10:20", mention = true })
 	protected.bot_profile, protected.followed = "profile", true
 	t.eq(plain.hidden, false)
 
-	-- The default shelf is the uncollapsed feed, still newest-first by evidence.
+	-- The default shelf is the active uncollapsed feed, newest-first by evidence;
+	-- zero-progress topics route to the history shelf.
 	local all = views.visible(s.topics, { view = "observed", filter = "all" })
 	t.eq(#all, 2)
 	t.eq(all[1].id, "follow")
 	t.eq(all[2].id, "plain")
+	local history = views.visible(s.topics, { view = "observed", filter = "all", shelf = "history" })
+	t.eq(#history, 1)
+	t.eq(history[1].id, quiet.id)
 	local following = views.visible(s.topics, { view = "observed", filter = "all", shelf = "following" })
 	t.eq(#following, 1)
 	t.eq(following[1].id, "follow")
@@ -793,18 +805,22 @@ t.test("shelf membership is orthogonal to source filters and time order", functi
 	t.eq(counts.all, 2)
 	t.eq(counts.following, 1)
 	t.eq(counts.shelved, 1)
+	t.eq(counts.history, 1)
 	local with_shelf = views.shelf_counts(s.topics, { view = "observed", filter = "all", shelf = "shelved" })
 	t.eq(with_shelf.all, 2)
 	t.eq(with_shelf.following, 1)
 	t.eq(with_shelf.shelved, 1)
+	t.eq(with_shelf.history, 1)
 	local mine_counts = views.shelf_counts(s.topics, { view = "observed", filter = "mine" })
 	t.eq(mine_counts.all, 1)
 	t.eq(mine_counts.following, 1)
 	t.eq(mine_counts.shelved, 1)
+	t.eq(mine_counts.history, 0)
 	local ambient_counts = views.shelf_counts(s.topics, { view = "observed", filter = "ambient" })
 	t.eq(ambient_counts.all, 1)
 	t.eq(ambient_counts.following, 0)
 	t.eq(ambient_counts.shelved, 0)
+	t.eq(ambient_counts.history, 1)
 	-- The bot view keeps its own profile slice on every shelf.
 	t.eq(#views.visible(s.topics, {
 		view = "bot", filter = "all", shelf = "all", bot_profile = "profile",

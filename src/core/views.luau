@@ -49,10 +49,23 @@ end
 -- The reader shelf is orthogonal to the source filter: it never changes which
 -- evidence is observed, only which slice of the same feed is on screen. Ids are
 -- storage format.
-views.SHELVES = { "all", "following", "shelved" } :: { string }
+views.SHELVES = { "all", "following", "shelved", "history" } :: { string }
 
 function views.shelf_known(id: any): boolean
-	return type(id) == "string" and (id == "all" or id == "following" or id == "shelved")
+	return type(id) == "string" and (id == "all" or id == "following" or id == "shelved" or id == "history")
+end
+
+-- Main active feed keeps only live topics with actual evidence-backed progress
+-- (plus explicitly followed topics or topics awaiting manual correction re-eval).
+-- Legacy archived/replied matters, dormant/stopped topics, and zero-progress
+-- fragments live in the `history` shelf so the main list stays high-signal.
+function views.is_main_active(t: Topic): boolean
+	if t.disposition == "archived" or t.disposition == "replied" then return false end
+	if t.dormant_at ~= nil or t.observation_stopped == true then return false end
+	if t.progress ~= nil and #t.progress > 0 then return true end
+	if t.followed == true then return true end
+	if t.pending_reeval ~= nil and next(t.pending_reeval) ~= nil then return true end
+	return false
 end
 
 -- `following` always excludes a collapsed topic; the collapsed shelf shows the
@@ -62,8 +75,10 @@ local function shelf_holds(shelf: types.Shelf?, t: Topic): boolean
 		return t.shelved ~= nil
 	elseif shelf == "following" then
 		return t.shelved == nil and t.followed == true
+	elseif shelf == "history" then
+		return t.shelved == nil and not views.is_main_active(t)
 	end
-	return t.shelved == nil
+	return t.shelved == nil and views.is_main_active(t)
 end
 
 -- The observed feed holds every non-hidden topic, whatever its lifecycle. The
@@ -132,6 +147,7 @@ end
 -- through a saved bookmark, and a protected bot topic stays out of the ordinary
 -- feed on every shelf.
 function views.shows(sel: Selection, t: Topic): boolean
+	if sel.view == "bot" then return base_shows(sel, t) end
 	return base_shows(sel, t) and shelf_holds(sel.shelf, t)
 end
 
@@ -168,14 +184,18 @@ end
 -- How many topics each shelf holds under the same source filter. The shelf is
 -- orthogonal: `all` counts the uncollapsed feed, `following` the followed part
 -- of it and `shelved` the collapsed part. The selection's own shelf is ignored.
-function views.shelf_counts(topics: { Topic }, sel: Selection): { all: number, following: number, shelved: number }
-	local counts: { all: number, following: number, shelved: number } = { all = 0, following = 0, shelved = 0 }
+function views.shelf_counts(topics: { Topic }, sel: Selection): { all: number, following: number, shelved: number, history: number }
+	local counts: { all: number, following: number, shelved: number, history: number } = { all = 0, following = 0, shelved = 0, history = 0 }
 	for _, t in topics do
 		if base_shows(sel, t) then
 			if t.shelved ~= nil then
 				counts.shelved += 1
 			else
-				counts.all += 1
+				if views.is_main_active(t) then
+					counts.all += 1
+				else
+					counts.history += 1
+				end
 				if t.followed == true then counts.following += 1 end
 			end
 		end
@@ -257,8 +277,14 @@ function views.tab_name(topics: { Topic }, loading: boolean, problem: string?): 
 	elseif #topics == 0 and loading then
 		return "飞书｜加载中…"
 	end
-	local counts = views.counts(topics)
-	return "飞书｜" .. (if counts.observed > 0 then "观测" .. tostring(counts.observed) else "暂无议题")
+	local active = 0
+	for _, t in topics do
+		local protected = t.bot_profile ~= nil and t.bot_profile ~= ""
+		if not protected and not t.hidden and t.shelved == nil and views.is_main_active(t) then
+			active += 1
+		end
+	end
+	return "飞书｜" .. (if active > 0 then "观测" .. tostring(active) else "暂无议题")
 end
 
 export type SourceHealth = {
