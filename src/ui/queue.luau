@@ -170,6 +170,33 @@ local function row(model: any, topic: any, selected: boolean): any
 	local summary = if current then markup.clean(current.summary) else NO_PROGRESS
 	local coverage = views.topic_coverage(model, topic)
 	local chats = chat_count(topic)
+	local progress_count = if topic.progress then #topic.progress else 0
+
+	-- Row 1 (headline): unread dot + bold title + right-aligned compact time.
+	local when_raw = if current and current.at ~= "" then current.at else views.latest(topic)
+	local when_short = if when_raw ~= "" then time.format(when_raw) else ""
+	local when_text = if when_short ~= "" then when_short else when_raw
+
+	local title_row: { any } = {}
+	if views.has_new_progress(topic) then
+		table.insert(title_row, line({ t("●", "accent") }, { key = "new", role = "fl.queue.dot", title = NEW_PROGRESS }))
+	end
+	table.insert(title_row, ui.button(title(topic), {
+		key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",
+		title = if when_raw ~= "" then title(topic) .. " · " .. when_raw else title(topic),
+		actions = { click = "select=" .. topic.id },
+	}))
+	if when_text ~= "" then
+		table.insert(title_row, line({ t(when_text, "muted") }, { key = "time", role = "fl.queue.time", title = when_raw }))
+	end
+
+	-- Row 3 (footer): category pill + source chat + milestone count + alerts only.
+	local footer_items: { any } = {}
+	local cat_label = views.category_label(topic.category)
+	if cat_label then
+		local tone = CATEGORY_TONE[tostring(topic.category)] or "muted"
+		table.insert(footer_items, line({ t(cat_label, tone) }, { key = "cat", role = "fl.queue.cat" }))
+	end
 	local meta: { any } = {}
 	local function add(text: string, token: string?)
 		if #meta > 0 then table.insert(meta, t(" · ", "muted")) end
@@ -177,11 +204,8 @@ local function row(model: any, topic: any, selected: boolean): any
 	end
 	local name = chat_name(topic)
 	if name then add(name) elseif chats > 1 then add(tostring(chats) .. " 群") end
-	if current and current.at ~= "" then
-		local short = time.format(current.at)
-		add(if short ~= "" then short else current.at)
-	elseif not coverage.all_stopped and views.history_scope(model.cfg.settings.chat_scope) and coverage.covered_until then
-		add("采集至 " .. (views.coverage_time(coverage.covered_until) or coverage.covered_until))
+	if progress_count > 1 then
+		add(tostring(progress_count) .. " 条进展")
 	end
 	if coverage.all_stopped then
 		add("来源已退出")
@@ -202,28 +226,18 @@ local function row(model: any, topic: any, selected: boolean): any
 	elseif topic.shelved == "always" then
 		add("手动恢复")
 	end
-	local title_row: { any } = {}
-	local cat_label = views.category_label(topic.category)
-	if cat_label then
-		local tone = CATEGORY_TONE[tostring(topic.category)] or "muted"
-		table.insert(title_row, line({ t(cat_label, tone) }, { key = "cat", role = "fl.queue.cat" }))
+	if #meta > 0 then
+		table.insert(footer_items, line(meta, { key = "meta", role = "fl.queue.meta" }))
 	end
-	table.insert(title_row, ui.button(title(topic), {
-		key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",
-		title = if current and current.at ~= "" then current.at else title(topic),
-		actions = { click = "select=" .. topic.id },
-	}))
-	if views.has_new_progress(topic) then
-		table.insert(title_row, line({ t(NEW_PROGRESS, "accent") }, { key = "new", role = "fl.queue.new" }))
-	end
+
 	local label: { any } = {
 		ui.node("row", { key = "titleline", role = "fl.queue.titleline", gap = "xs", align = "center" }, title_row),
 		ui.button(summary, {
 			key = "summary", role = "fl.queue.summary", variant = "quiet", size = "sm",
-			title = if current and current.at ~= "" then current.at else summary,
+			title = summary,
 			actions = { click = "select=" .. topic.id },
 		}),
-		line(meta, { key = "meta", role = "fl.queue.meta" }),
+		ui.node("row", { key = "footer", role = "fl.queue.footer", gap = "xs", align = "center" }, footer_items),
 	}
 	return ui.node("row", {
 		key = topic.id,

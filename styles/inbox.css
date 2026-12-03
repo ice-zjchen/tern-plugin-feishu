@@ -54,33 +54,40 @@
 		flex: 1 1 1px; min-height: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain;
 	}
 	[data-role='fl.queue'] [data-role='fl.queue.row'], [data-role='fl.queue'] [data-role='fl.queue.row.current'] {
-		align-items: center; column-gap: 8px; padding: 7px 10px 7px 16px; border-bottom: 1px solid var(--l1); min-width: 0;
+		align-items: flex-start; column-gap: 6px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--l1); min-width: 0;
 	}
-	[data-role='fl.queue'] [data-role='fl.queue.row.current'] { background: var(--l2); box-shadow: inset 2px 0 0 var(--accent); }
-	[data-role='fl.queue'] [data-role='fl.queue.label'] { flex: 1 1 auto; min-width: 0; row-gap: 2px; }
+	[data-role='fl.queue'] [data-role='fl.queue.row']:hover { background: var(--l1); }
+	[data-role='fl.queue'] [data-role='fl.queue.row.current'] { background: var(--l2); box-shadow: inset 3px 0 0 var(--accent); }
+	[data-role='fl.queue'] [data-role='fl.queue.label'] { flex: 1 1 auto; min-width: 0; row-gap: 4px; }
 	[data-role='fl.queue'] [data-role='fl.queue.titleline'] { min-width: 0; align-items: center; column-gap: 6px; }
+	[data-role='fl.queue'] [data-role='fl.queue.dot'] { flex: 0 0 auto; font-size: 9px; line-height: 1; }
 	[data-role='fl.queue'] [data-role='fl.queue.title'] {
 		flex: 1 1 auto; min-width: 0; height: auto; min-height: 0; padding: 0;
 		justify-content: flex-start; text-align: left; background: none; border: 0;
 	}
 	[data-role='fl.queue'] [data-role='fl.queue.title'] .sf-btn-label {
 		display: block; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-		font-size: 14px; font-weight: 600; line-height: 1.45;
+		font-size: 13.5px; font-weight: 600; line-height: 1.4;
 	}
+	[data-role='fl.queue'] [data-role='fl.queue.time'] { flex: 0 0 auto; font-size: 11px; color: var(--sf-c-muted); font-variant-numeric: tabular-nums; }
 	[data-role='fl.queue'] [data-role='fl.queue.summary'] {
 		flex: 1 1 auto; width: 100%; height: auto; min-height: 0; padding: 0;
 		justify-content: flex-start; text-align: left; background: none; border: 0;
 	}
 	[data-role='fl.queue'] [data-role='fl.queue.summary'] .sf-btn-label {
 		display: block; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-		font-size: 13px; line-height: 1.45;
+		font-size: 12.5px; line-height: 1.45; color: var(--sf-c-muted);
 	}
-	[data-role='fl.queue.meta'] { font-size: 12px; line-height: 1.4; color: var(--sf-c-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	[data-role='fl.queue'] [data-role='fl.queue.cat'] { flex: 0 0 auto; font-size: 11px; font-weight: 600; padding: 1px 5px; border-radius: 4px; background: var(--l2); line-height: 1.35; }
+	[data-role='fl.queue'] [data-role='fl.queue.footer'] { min-width: 0; align-items: center; column-gap: 6px; padding-top: 1px; }
+	[data-role='fl.queue.meta'] { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.4; color: var(--sf-c-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	[data-role='fl.queue'] [data-role='fl.queue.cat'] { flex: 0 0 auto; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--l2); line-height: 1.35; }
 	[data-role='fl.queue'] [data-role='fl.queue.new'] { flex: 0 0 auto; font-size: 11px; font-weight: 600; }
 	[data-role='fl.queue'] [data-role='fl.queue.star'], [data-role='fl.queue'] [data-role='fl.queue.star.on'] {
-		flex: 0 0 auto; min-width: 32px; font-size: 16px;
+		flex: 0 0 auto; min-width: 26px; min-height: 24px; padding: 0 4px; font-size: 14px;
 	}
+	[data-role='fl.queue'] [data-role='fl.queue.star'] { opacity: 0.4; }
+	[data-role='fl.queue'] [data-role='fl.queue.star']:hover, [data-role='fl.queue'] [data-role='fl.queue.star.on'] { opacity: 1; }
+	[data-role='fl.queue'] [data-role='fl.queue.star.on'] { color: var(--accent); }
 	[data-role='fl.queue'] [data-role='fl.queue.empty'] { padding: 24px 16px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 	[data-role='fl.queue.pager'] { flex: 0 0 auto; padding: 8px 10px 8px 16px; border-top: 1px solid var(--l1); align-items: center; font-size: 12px; }
 	[data-role='fl.queue.range'] { flex: 1 1 auto; min-width: 0; }
