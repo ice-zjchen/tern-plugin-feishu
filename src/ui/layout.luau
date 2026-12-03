@@ -22,14 +22,27 @@ local function heading(model: any, facts: any): any
 end
 
 local function actions(model: any, compact: boolean): any
-	return ui.node("row", { key = "actions", role = "fl.header.actions", gap = "sm", wrap = not compact }, {
+	local days = tonumber(model.cfg.settings.lookback_days) or 7
+	local items: { any } = {
 		ui.button(if model.loading then "同步中…" else "刷新", {
 			key = "refresh", size = "sm", actions = { click = "refresh" }, busy = model.loading, disabled = model.loading,
 		}),
-		ui.button(if model.page ~= "settings" then "设置" elseif compact then "返回" else "返回动态", {
-			key = "settings", size = "sm", actions = { click = "settings" },
-		}),
-	})
+	}
+	if not compact then
+		local recluster_label = if model.confirm_recluster
+			then "确认重整 " .. tostring(days) .. " 天？"
+			else "重新整理"
+		table.insert(items, ui.button(recluster_label, {
+			key = "recluster", size = "sm", variant = if model.confirm_recluster then nil else "quiet",
+			on = model.confirm_recluster == true,
+			title = "按当前屏蔽词和范围重新整理最近 " .. tostring(days) .. " 天动态（保留机器人指令与更早历史）",
+			actions = { click = "recluster-recent" },
+		}))
+	end
+	table.insert(items, ui.button(if model.page ~= "settings" then "设置" elseif compact then "返回" else "返回动态", {
+		key = "settings", size = "sm", actions = { click = "settings" },
+	}))
+	return ui.node("row", { key = "actions", role = "fl.header.actions", gap = "sm", wrap = not compact }, items)
 end
 
 local function clock(at: number): string
