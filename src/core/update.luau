@@ -29,7 +29,20 @@ local function emit(out: { Effect }, effect: any)
 end
 
 local function append_error(before: string?, err: string?): string?
-	return if not err then before elseif before then before .. "\n" .. err else err
+	if not err or err == "" then return before end
+	if not before or before == "" then return err end
+	local lines: { [string]: boolean } = {}
+	for line in string.gmatch(before, "[^\n]+") do
+		lines[line] = true
+	end
+	local merged = before
+	for line in string.gmatch(err, "[^\n]+") do
+		if not lines[line] then
+			lines[line] = true
+			merged = merged .. "\n" .. line
+		end
+	end
+	return merged
 end
 
 local function next_gen(model: Model): number
@@ -1621,7 +1634,9 @@ function update.apply(model: Model, event: Event): ({ Effect }, boolean)
 		if event.error then
 			cov.error = tostring(event.error)
 			cov.last_error_at = model.cfg.now
-			model.problem = append_error(model.problem, event.error)
+			if event.restricted ~= true then
+				model.problem = append_error(model.problem, event.error)
+			end
 		end
 		if type(event.stopped) == "boolean" then cov.stopped = event.stopped end
 		coverage[event.chat_id] = cov

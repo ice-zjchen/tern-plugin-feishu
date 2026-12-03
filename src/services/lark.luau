@@ -280,8 +280,12 @@ end
 function lark.chat_settings(chat_ids: { string }, done: (any, string?) -> ())
 	local found = {}
 	local problem: string? = nil
+	local missing_any = false
 	local function batch(at: number)
 		if at > #chat_ids then
+			if missing_any and next(found) == nil then
+				problem = "部分群免打扰设置无法读取，已暂时隐藏这些群的消息。"
+			end
 			done(found, problem)
 			return
 		end
@@ -309,7 +313,7 @@ function lark.chat_settings(chat_ids: { string }, done: (any, string?) -> ())
 			end
 			for _, id in ids do
 				if not found[id] then
-					problem = "部分群免打扰设置无法读取，已暂时隐藏这些群的消息。"
+					missing_any = true
 				end
 			end
 			batch(at + 10)

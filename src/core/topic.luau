@@ -1515,9 +1515,11 @@ function topic.mute_chats(model: Model): { string }
 	local ids, seen = {}, {}
 	if not model.cfg.settings.hide_muted then return ids end
 	for _, t in model.topics do
-		if not status.settled(t) and t.disposition ~= "muted" and not topic.protected(t) then
+		if not status.settled(t) and not topic.is_dormant(t) and t.disposition ~= "muted" and not topic.protected(t) then
 			for chat_id, bucket in t.buckets do
+				local cov = model.source_coverage and model.source_coverage[chat_id]
 				if bucket.chat_type ~= "p2p" and chat_id ~= "" and not seen[chat_id]
+					and not (cov and cov.stopped == true)
 					and not bucket_blocked(model, t, bucket, true) then
 					seen[chat_id] = true
 					table.insert(ids, chat_id)

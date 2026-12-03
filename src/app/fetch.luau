@@ -14,7 +14,21 @@ local fetch = {}
 local SEARCH_PAGE_SIZE = 50
 
 local function append_error(before: string?, err: string?): string?
-	return if not err then before elseif before then before .. "\n" .. err else err
+	if not err or err == "" then return before end
+	if not before or before == "" then return err end
+	for line in string.gmatch(before, "[^\n]+") do
+		if line == err then return before end
+	end
+	return before .. "\n" .. err
+end
+
+-- Feishu Restricted Mode (保密群) permanently forbids reading messages via OpenAPI.
+-- Treat it as a per-source stopped restriction instead of a global fetch failure.
+local function is_restricted_chat_error(err: string?): boolean
+	if type(err) ~= "string" then return false end
+	local lower = string.lower(err)
+	return string.find(lower, "restricted mode", 1, true) ~= nil
+		or string.find(lower, "chat type is not supported", 1, true) ~= nil
 end
 
 local function sender_of(message: any): any
@@ -241,11 +255,11 @@ function fetch.run(request: any, done: (any) -> ())
 		local first = first_starts[chat.chat_id]
 		local start = if at then at - 1 else (first and time.parse_iso(first)) or now - lookback
 		local start_iso = time.iso_utc(start)
-		local function page_event(pending: { any }, watermark: string?, final: boolean, err: string?): any
+		local function page_event(pending: { any }, watermark: string?, final: boolean, err: string?, stopped: boolean?, restricted: boolean?): any
 			return {
 				type = "fetch-page", gen = request.gen, chat_id = chat.chat_id, chat_name = chat.chat_name,
-				chat_type = chat.chat_type, start = start_iso, stopped = false, pending = pending,
-				watermark = watermark, final = final, error = err,
+				chat_type = chat.chat_type, start = start_iso, stopped = stopped == true, restricted = restricted == true,
+				pending = pending, watermark = watermark, final = final, error = err,
 			}
 		end
 		local token: string? = nil
@@ -253,6 +267,11 @@ function fetch.run(request: any, done: (any) -> ())
 		local function page()
 			lark.chat_messages({ chat_id = chat.chat_id, start = start, finish = finish, token = token, page_size = 50 }, function(data, err)
 				if err then
+					if is_restricted_chat_error(err) then
+						done(page_event({}, nil, true, "保密群（飞书禁止接口读取消息）", true, true))
+						next()
+						return
+					end
 					error_text = append_error(error_text, err)
 					done(page_event({}, nil, true, err))
 					next()

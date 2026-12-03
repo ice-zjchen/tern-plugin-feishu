@@ -573,4 +573,28 @@ t.test("topic categories commit, filter, count, update on pivot, and round-trip 
 	t.eq(found_dec, true)
 end)
 
+t.test("restricted-mode chats mark stopped without global failure banner and duplicate errors dedupe", function()
+	local m = make_model(1793527200)
+	m.fetch_gen = 1
+	update.apply(m, {
+		type = "fetch-page", gen = 1, chat_id = "c_ok", chat_name = "正常群",
+		watermark = "2026-11-01T10:00:00Z", pending = {}, stopped = false,
+	})
+	update.apply(m, {
+		type = "fetch-page", gen = 1, chat_id = "c_secret", chat_name = "保密群",
+		error = "保密群（飞书禁止接口读取消息）", stopped = true, restricted = true, pending = {},
+	})
+	t.eq(m.problem, nil)
+	t.eq(m.source_coverage["c_secret"].stopped, true)
+	t.eq(views.pipeline_health(m).partial_failure, false)
+
+	-- Same transient error from fetch-page and fetched appears only once in model.problem
+	update.apply(m, {
+		type = "fetch-page", gen = 1, chat_id = "c_err", chat_name = "异常群",
+		error = "network timeout", stopped = false, pending = {},
+	})
+	update.apply(m, { type = "fetched", gen = 1, error = "network timeout" })
+	t.eq(m.problem, "network timeout")
+end)
+
 t.done()
