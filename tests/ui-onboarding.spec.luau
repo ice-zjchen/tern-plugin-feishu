@@ -65,7 +65,7 @@ t.test("skipping selects an explicit empty whitelist, not all groups", function(
 	t.eq(m.onboarding_done, true)
 	t.eq(m.cfg.settings.chat_scope, "whitelist")
 	t.eq(m.cfg.settings.chat_whitelist, "")
-	t.eq(views.scope_label(m.cfg.settings.chat_scope, m.cfg.settings.chat_whitelist), "尚未选择观测群")
+	t.eq(views.scope_label(m.cfg.settings.chat_scope, m.cfg.settings.chat_whitelist), "尚未选择群聊")
 	local fetch = fetch_of(effects)
 	t.eq(fetch ~= nil, true)
 	t.eq(fetch.identity_only, false)

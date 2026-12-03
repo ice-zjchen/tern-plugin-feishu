@@ -582,7 +582,7 @@ t.test("views keep one observed feed and filter involvement over active topics w
 	t.eq(status.needs_me(muted), false)
 	local counts = views.counts(s.topics)
 	t.eq(counts.observed, 4)
-	t.eq(views.tab_name(s.topics, false, nil), "飞书｜观测4")
+	t.eq(views.tab_name(s.topics, false, nil), "飞书｜4 个动态")
 	t.eq(status.target_action(self_target).key, "copy")
 end)
 

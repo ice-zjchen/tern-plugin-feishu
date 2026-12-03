@@ -37,8 +37,8 @@ t.test("scope labels separate strict mentions, legacy strong signals and an empt
 	t.eq(views.scope_label("mentions_only", ""), "仅检查提及你的消息")
 	t.eq(views.scope_label("strong_signals", ""), "仅强信号")
 	t.eq(views.scope_label("whitelist", "群A"), "指定会话")
-	t.eq(views.scope_label("whitelist", ""), "尚未选择观测群")
-	t.eq(views.scope_label("whitelist", nil), "尚未选择观测群")
+	t.eq(views.scope_label("whitelist", ""), "尚未选择群聊")
+	t.eq(views.scope_label("whitelist", nil), "尚未选择群聊")
 	t.eq(views.scope_label("recent_active", ""), "最近活跃")
 	-- A choice chip always names the mode; the empty state belongs to the status
 	-- line only, so onboarding can still offer 指定会话 while nothing is filled in.

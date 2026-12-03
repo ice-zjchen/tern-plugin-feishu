@@ -68,7 +68,7 @@ local function rules_block(model: any): any
 	for _, id in names do
 		local rule = rules[id]
 		table.insert(rows, ui.node("row", { key = id, justify = "between", gap = "md", role = "fl.field" }, {
-			line({ tostring(rule.name), t(if rule.mode == "hide" then "  不显示" else "  不参与观测", "muted") }),
+			line({ tostring(rule.name), t(if rule.mode == "hide" then "  不显示" else "  不自动整理", "muted") }),
 			ui.button("移除", { key = "del", size = "sm", actions = { click = "rule-del=" .. id } }),
 		}))
 	end
@@ -77,10 +77,10 @@ local function rules_block(model: any): any
 	end
 	local days = tonumber(model.cfg.settings.lookback_days) or 7
 	local label = if model.confirm_recluster
-		then "确认：按当前规则重新聚合最近 " .. tostring(days) .. " 天"
-		else "按当前规则重新聚合最近 " .. tostring(days) .. " 天议题"
+		then "确认：按当前规则重新整理最近 " .. tostring(days) .. " 天"
+		else "按当前规则重新整理最近 " .. tostring(days) .. " 天"
 	table.insert(rows, ui.node("row", { key = "recluster", justify = "between", gap = "md", role = "fl.field", wrap = true }, {
-		line({ t("修改屏蔽词、免打扰或来源范围后，可重新拉取并聚合最近 " .. tostring(days) .. " 天消息（保留机器人指令与更早历史）。", "muted") }),
+		line({ t("修改屏蔽词、免打扰或来源范围后，可重新拉取并整理最近 " .. tostring(days) .. " 天消息（保留机器人指令与更早历史）。", "muted") }),
 		ui.button(label, {
 			key = "recluster-btn", size = "sm", on = model.confirm_recluster == true,
 			actions = { click = "recluster-recent" },

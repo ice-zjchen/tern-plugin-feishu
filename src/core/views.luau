@@ -112,7 +112,7 @@ end
 -- The observed feed holds every non-hidden topic, whatever its lifecycle. The
 -- bot view is the explicit-command slice of the same feed.
 views.LIST = {
-	{ id = "observed", label = "观测", holds = function(t: Topic): boolean return not t.hidden end },
+	{ id = "observed", label = "动态", holds = function(t: Topic): boolean return not t.hidden end },
 } :: { View }
 
 local BY_ID: { [string]: View } = {}
@@ -332,7 +332,7 @@ function views.tab_name(topics: { Topic }, loading: boolean, problem: string?): 
 			active += 1
 		end
 	end
-	return "飞书｜" .. (if active > 0 then "观测" .. tostring(active) else "暂无议题")
+	return "飞书｜" .. (if active > 0 then tostring(active) .. " 个动态" else "暂无动态")
 end
 
 export type SourceHealth = {
@@ -388,7 +388,7 @@ end
 function views.scope_label(scope: any, whitelist: any): string
 	local key = tostring(scope or "mentions_only")
 	if key == "whitelist" and not string.find(tostring(whitelist or ""), "%S") then
-		return "尚未选择观测群"
+		return "尚未选择群聊"
 	end
 	return views.scope_choice_label(key)
 end

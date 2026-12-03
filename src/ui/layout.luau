@@ -16,17 +16,17 @@ local function heading(model: any, facts: any): any
 	end
 	-- No page count here: the pager already states the visible range, and the
 	-- phone reader states its position. Only a running analysis is worth a word.
-	local spans: { any } = { t("议题动态", "strong") }
-	if (facts.running or 0) > 0 then table.insert(spans, t(" · AI 研判中 " .. tostring(facts.running), "muted")) end
+	local spans: { any } = { t("飞书脉络", "strong") }
+	if (facts.running or 0) > 0 then table.insert(spans, t(" · AI 处理中 " .. tostring(facts.running), "muted")) end
 	return line(spans, { key = "title", role = "fl.header.title" })
 end
 
 local function actions(model: any, compact: boolean): any
 	return ui.node("row", { key = "actions", role = "fl.header.actions", gap = "sm", wrap = not compact }, {
-		ui.button(if model.loading then "刷新中…" else "刷新", {
+		ui.button(if model.loading then "同步中…" else "刷新", {
 			key = "refresh", size = "sm", actions = { click = "refresh" }, busy = model.loading, disabled = model.loading,
 		}),
-		ui.button(if model.page ~= "settings" then "设置" elseif compact then "返回" else "返回议题", {
+		ui.button(if model.page ~= "settings" then "设置" elseif compact then "返回" else "返回动态", {
 			key = "settings", size = "sm", actions = { click = "settings" },
 		}),
 	})
@@ -47,21 +47,25 @@ end
 local function source_row(source: any): any
 	local parts: { any } = { t(source.chat_name, "strong") }
 	if source.stopped then
-		table.insert(parts, t(" · 停止观测", "muted"))
-		if source.watermark then table.insert(parts, t(" · 最后采集至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted")) end
+		table.insert(parts, t(" · 未追踪", "muted"))
+		if source.error and source.error ~= "" then
+			table.insert(parts, t("（" .. truncate(source.error, 80) .. "）", "muted"))
+		elseif source.watermark then
+			table.insert(parts, t(" · 最后同步至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted"))
+		end
 	elseif source.error and source.error ~= "" then
-		table.insert(parts, t(" · 采集失败：" .. truncate(source.error, 160), "warning"))
-		if source.watermark then table.insert(parts, t(" · 上次采集至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted")) end
+		table.insert(parts, t(" · 同步失败：" .. truncate(source.error, 160), "warning"))
+		if source.watermark then table.insert(parts, t(" · 上次同步至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted")) end
 	elseif source.watermark then
-		table.insert(parts, t(" · 采集至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted"))
+		table.insert(parts, t(" · 已同步至 " .. (views.coverage_time(source.watermark) or source.watermark), "muted"))
 	else
-		table.insert(parts, t(" · 尚未完成分页", "muted"))
+		table.insert(parts, t(" · 尚未完成同步", "muted"))
 	end
 	if source.start then
 		table.insert(parts, t(" · 自 " .. (views.coverage_time(source.start) or source.start), "muted"))
 	end
 	if source.pending_count > 0 then
-		table.insert(parts, t(" · 积压 " .. tostring(source.pending_count) .. " 条", "accent"))
+		table.insert(parts, t(" · 待整理 " .. tostring(source.pending_count) .. " 条", "accent"))
 	end
 	return line(parts, { key = source.chat_id, role = "fl.health.source" })
 end
@@ -69,32 +73,32 @@ end
 local function health_inline(model: any, h: any): any
 	local whitelist = model.cfg.settings.chat_whitelist
 	local summary: { any } = {
-		ui.button("来源 " .. views.scope_label(h.scope, whitelist), {
+		ui.button("范围 " .. views.scope_label(h.scope, whitelist), {
 			key = "scope", role = "fl.health.scope.toggle", variant = "quiet", size = "sm",
 			on = model.health_open == true,
-			title = if model.health_open then "收起来源覆盖" else "展开各群采集水位",
+			title = if model.health_open then "收起同步进度" else "查看各群同步进度",
 			actions = { click = "toggle-health" },
 		}),
 	}
 	local parts: { any } = {
-		t("待判定 " .. tostring(h.pending_count), if h.pending_count > 0 then "accent" else "muted"),
+		t("待整理 " .. tostring(h.pending_count), if h.pending_count > 0 then "accent" else "muted"),
 	}
 	if h.fail_streak > 0 then
 		table.insert(parts, t(" · 连续失败 " .. tostring(h.fail_streak) .. " 轮", "warning strong"))
 	end
 	if h.undecided_count > 0 then
-		table.insert(parts, t(" · 未判定 " .. tostring(h.undecided_count), "warning strong"))
+		table.insert(parts, t(" · 待复核 " .. tostring(h.undecided_count), "warning strong"))
 	end
-	table.insert(parts, t(if h.last_cluster_at then " · 归集 " .. clock(h.last_cluster_at) else " · 尚未归集", "muted"))
-	if h.partial_failure then table.insert(parts, t(" · 部分完成", "warning strong")) end
+	table.insert(parts, t(if h.last_cluster_at then " · 更新 " .. clock(h.last_cluster_at) else " · 尚未整理", "muted"))
+	if h.partial_failure then table.insert(parts, t(" · 部分同步失败", "warning strong")) end
 	if h.auth_paused then
-		table.insert(parts, t(" · 认证失败，已暂停归集", "warning strong"))
+		table.insert(parts, t(" · 认证失败，已暂停整理", "warning strong"))
 	elseif h.backoff_until and h.backoff_until > model.cfg.now then
-		table.insert(parts, t(" · 退避至 " .. clock(h.backoff_until), "muted"))
+		table.insert(parts, t(" · 稍后重试 " .. clock(h.backoff_until), "muted"))
 	end
 	table.insert(summary, line(parts))
 	if h.auth_paused then
-		table.insert(summary, ui.button("已修复凭证，恢复归集", { key = "resume", size = "sm", actions = { click = "clear-auth-pause" } }))
+		table.insert(summary, ui.button("已修复凭证，恢复整理", { key = "resume", size = "sm", actions = { click = "clear-auth-pause" } }))
 	end
 	return ui.node("row", { key = "summary", role = "fl.health", gap = "sm", align = "center", wrap = true }, summary)
 end
@@ -105,21 +109,21 @@ local function health_sources(model: any, h: any): any?
 	for _, source in h.sources do table.insert(rows, source_row(source)) end
 	if #rows == 0 then
 		local scope_label = views.scope_label(h.scope, model.cfg.settings.chat_whitelist)
-		local note = if scope_label == "尚未选择观测群"
-			then "尚未选择观测群；当前只使用账号身份，不读取群消息。"
+		local note = if scope_label == "尚未选择群聊"
+			then "尚未选择群聊；当前只使用账号身份，不读取群消息。"
 			elseif h.scope == "mentions_only" then "按个人提及检索，不扫描群历史。"
 			elseif h.scope == "strong_signals" then "按 @我 / 私聊 / 星标检索。"
-			else "本轮尚未采集任何来源。"
+			else "本轮尚未同步任何群聊。"
 		table.insert(rows, line({ t(note, "muted") }, { role = "fl.health.empty" }))
 	end
 	local days = tonumber(model.cfg.settings.lookback_days) or 7
 	local btn_label = if model.confirm_recluster
-		then "确认重新聚合最近 " .. tostring(days) .. " 天？"
-		else "重新聚合最近 " .. tostring(days) .. " 天"
+		then "确认重新整理最近 " .. tostring(days) .. " 天？"
+		else "重新整理最近 " .. tostring(days) .. " 天"
 	table.insert(rows, ui.node("row", { key = "recluster-row", gap = "sm", align = "center" }, {
 		ui.button(btn_label, {
 			key = "recluster", size = "sm", variant = "quiet", on = model.confirm_recluster == true,
-			title = "按当前屏蔽词和来源范围重新聚合最近 " .. tostring(days) .. " 天议题（保留机器人指令和更早历史）",
+			title = "按当前屏蔽词和来源范围重新整理最近 " .. tostring(days) .. " 天动态（保留机器人指令和更早历史）",
 			actions = { click = "recluster-recent" },
 		}),
 	}))
@@ -187,9 +191,9 @@ function layout.onboarding(model: any): any
 		ui.node("text", { key = "identity", role = "fl.onboard.identity", spans = {
 			t("当前身份 ", "muted"), t(if model.me and model.me ~= "" then model.me else "尚未取得", "strong"),
 		} }),
-		line({ t("选择要观测的群。未选择前只使用账号身份，不读取群消息。", "muted") }, { role = "fl.onboard.hint" }),
+		line({ t("选择要追踪的群聊。确认前只使用账号身份，不读取群消息。", "muted") }, { role = "fl.onboard.hint" }),
 		ui.node("col", { key = "groups", role = "fl.onboard.groups", gap = "xs" }, {
-			line({ t("观测范围", "strong") }, { key = "label" }),
+			line({ t("追踪范围", "strong") }, { key = "label" }),
 			scope_choices(model),
 			ui.node("col", { key = "f_chat_whitelist" }, {
 				ui.node("col", { key = "wrap" }, {
@@ -203,12 +207,12 @@ function layout.onboarding(model: any): any
 			line({ t("「指定会话」只匹配这里填写的群；留空则仅使用账号身份。", "muted") }, { role = "fl.onboard.whitelist-hint" }),
 		}),
 		ui.node("col", { key = "window", role = "fl.onboard.window", gap = "xs" }, {
-			line({ t("观测起点", "strong") }, { key = "label" }),
+			line({ t("回看起点", "strong") }, { key = "label" }),
 			lookback_choices(model),
-			line({ t("从 " .. since .. " 之后的消息开始观测。", "muted") }, { key = "since", role = "fl.onboard.since" }),
+			line({ t("从 " .. since .. " 之后的消息开始整理。", "muted") }, { key = "since", role = "fl.onboard.since" }),
 		}),
 		ui.node("row", { key = "actions", role = "fl.onboard.actions", gap = "sm", wrap = true }, {
-			ui.button("开始观测", {
+			ui.button("开始整理", {
 				key = "confirm", size = "sm", role = "fl.onboard.confirm",
 				actions = { click = "complete-onboarding" },
 			}),
@@ -218,7 +222,7 @@ function layout.onboarding(model: any): any
 				title = "跳过选择：只保留账号身份，不读取群消息",
 			}),
 		}),
-		line({ t("选择「指定会话」并填写群名后会立即按此范围采集；跳过会显示「尚未选择观测群」。", "muted") },
+		line({ t("选择「指定会话」并填写群名后会立即按此范围同步；跳过会显示「尚未选择群聊」。", "muted") },
 			{ key = "note", role = "fl.onboard.note" }),
 	})
 end

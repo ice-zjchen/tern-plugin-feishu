@@ -12,7 +12,7 @@ local function open_workbench(cx)
 	end
 end
 
-tern.command({ id = "inbox", title = "飞书 Feishu / Lark：打开议题观测工作台", keys = { "ctrl+alt+shift+f" },
+tern.command({ id = "inbox", title = "飞书 Feishu / Lark：打开飞书脉络", keys = { "ctrl+alt+shift+f" },
 	run = open_workbench })
 
 local function path_command(id, title, key, placeholder)

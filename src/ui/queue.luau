@@ -11,24 +11,24 @@ local ui, t, line = p.ui, p.t, p.line
 
 local queue = {}
 
-local NO_PROGRESS = "尚无有据变化记录"
+local NO_PROGRESS = "暂未识别到实质进展"
 local NEW_PROGRESS = "有新进展"
 
 -- Storage keeps the filter id "all"; the source control names it 全部 so the
--- visible text never collides with the 全部议题 shelf.
+-- visible text never collides with the 进行中 shelf.
 local SOURCE_LABELS = { all = "全部", mine = "涉及我", ambient = "仅群发现", cross = "跨群" }
 
 local SHELF_EMPTY = {
-	all = "当前没有活跃且有进展的议题。已沉寂、历史归档或无进展的记录可在「历史」中查看。",
-	following = "还没有关注的议题。点议题行末的 ☆，它就会出现在这里。",
-	shelved = "已收起的议题会放在这里。打开议题后，用「··· 更多」收起至下次进展，或一直收起。",
-	history = "这里收纳已沉寂、停止观测、历史归档以及尚无实质进展的议题。",
+	all = "当前没有进行中的动态。已沉寂、历史归档或无进展的记录可在「历史」中查看。",
+	following = "还没有关注的事项。点行末的 ☆，它就会出现在这里。",
+	shelved = "已收起的事项会放在这里。打开详情后，用「··· 更多」收起至下次进展，或一直收起。",
+	history = "这里收纳已沉寂、未追踪、历史归档以及暂未识别到实质进展的记录。",
 }
 local FILTER_EMPTY = {
-	all = "当前来源筛选下没有活跃议题。切回来源「全部」查看全部议题。",
-	following = "「关注」里没有符合当前来源的议题。",
-	shelved = "「已收起」里没有符合当前来源的议题。",
-	history = "「历史」里没有符合当前来源的议题。",
+	all = "当前筛选下没有进行中的动态。切回「全部」查看全部。",
+	following = "「关注」里没有符合当前筛选的记录。",
+	shelved = "「已收起」里没有符合当前筛选的记录。",
+	history = "「历史」里没有符合当前筛选的记录。",
 }
 
 local function chat_count(topic: any): number
@@ -217,7 +217,7 @@ local function row(model: any, topic: any, selected: boolean): any
 	if backlog > 0 then add("积压 " .. tostring(backlog), "accent") end
 	if coverage.undecided_count > 0 then add("未判定 " .. tostring(coverage.undecided_count), "warning") end
 	if topic.observation_stopped then
-		add("停止观测")
+		add("未追踪")
 	elseif topic.dormant_at then
 		add("已沉寂")
 	end

@@ -2084,7 +2084,7 @@ function update.facts(model: Model): any
 	local sel = selection(model)
 	local counts_by_shelf = views.shelf_counts(model.topics, sel)
 	local shelves = {
-		{ id = "all", label = "全部议题", count = counts_by_shelf.all },
+		{ id = "all", label = "进行中", count = counts_by_shelf.all },
 		{ id = "following", label = "关注", count = counts_by_shelf.following },
 		{ id = "shelved", label = "已收起", count = counts_by_shelf.shelved },
 		{ id = "history", label = "历史", count = counts_by_shelf.history },

@@ -246,7 +246,7 @@ local function coverage_block(model: any, item: any): any
 		line({ t("关联来源覆盖", "strong") }, { key = "title", role = "fl.coverage.title" }),
 	}
 	if cov.all_stopped then
-		table.insert(rows, line({ t("关联来源均已停止观测，不再阻塞沉寂。", "muted") }, { role = "fl.coverage.note" }))
+		table.insert(rows, line({ t("关联群聊均已移出追踪范围，不再阻塞归入历史。", "muted") }, { role = "fl.coverage.note" }))
 	elseif not views.history_scope(model.cfg.settings.chat_scope) then
 		table.insert(rows, line({ t("当前按个人提及或强信号检索，未做群历史分页，因此没有「采集至」水位。", "muted") },
 			{ role = "fl.coverage.note" }))
@@ -292,7 +292,7 @@ local function coverage_block(model: any, item: any): any
 			{ key = "p_" .. source.chat_id, role = "fl.coverage.pending" }))
 	end
 	for _, source in cov.stopped_sources do
-		table.insert(rows, line({ t("停止观测：", "muted"), t(source.chat_name, "strong") },
+		table.insert(rows, line({ t("未追踪：", "muted"), t(source.chat_name, "strong") },
 			{ key = "s_" .. source.chat_id, role = "fl.coverage.stopped" }))
 	end
 	if cov.undecided_count > 0 then

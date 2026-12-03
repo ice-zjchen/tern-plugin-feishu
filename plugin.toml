@@ -1,13 +1,13 @@
 schema = 1
 id = "tern-plugin-feishu"
-name = "飞书工作台"
+name = "飞书脉络"
 version = "0.5.0"
-description = "持续观测飞书议题：关注关心的事，有新进展再看原文"
+description = "把碎片聊天理成清晰脉络：只看重要进展，随时回看原文"
 host = "host.luau"
 window = "window.luau"
 styles = ["styles/inbox.css"]
 
 [[blocks]]
 id = "inbox"
-title = "飞书工作台"
+title = "飞书脉络"
 icon = "inbox"
