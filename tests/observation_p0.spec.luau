@@ -560,6 +560,13 @@ t.test("topic categories commit, filter, count, update on pivot, and round-trip 
 	local facts = update.facts(m)
 	t.eq(#facts.queue, 1)
 	t.eq(facts.queue[1].category, "customer")
+	-- Selecting a row-2 category never mutates row-1 shelf counts!
+	t.eq(facts.shelves[1].count, 2)
+	-- Switching row-1 shelf resets row-2 category back to "all".
+	update.apply(m, { type = "action", name = "shelf", value = "history" })
+	t.eq(m.category, "all")
+	update.apply(m, { type = "action", name = "shelf", value = "all" })
+	update.apply(m, { type = "action", name = "category", value = "customer" })
 
 	-- Snapshot preserves both topic.category and model.category
 	local restored: any = snapshot.decode(snapshot.encode(m), m.cfg)

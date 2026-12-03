@@ -228,8 +228,13 @@ end
 -- of it and `shelved` the collapsed part. The selection's own shelf is ignored.
 function views.shelf_counts(topics: { Topic }, sel: Selection): { all: number, following: number, shelved: number, history: number }
 	local counts: { all: number, following: number, shelved: number, history: number } = { all = 0, following = 0, shelved = 0, history = 0 }
+	-- Primary shelf counts are independent of the subordinate category filter.
+	local probe: Selection = {
+		view = sel.view, filter = sel.filter, category = "all",
+		person = sel.person, bot_profile = sel.bot_profile,
+	}
 	for _, t in topics do
-		if base_shows(sel, t) then
+		if base_shows(probe, t) then
 			if t.shelved ~= nil then
 				counts.shelved += 1
 			else

@@ -1432,7 +1432,7 @@ local function action(model: Model, event: Event, out: { Effect })
 	end
 	if name == "shelf" then
 		if not views.shelf_known(value) then return end
-		model.shelf, model.reading = value, nil
+		model.shelf, model.category, model.reading = value, "all", nil
 		reselect(model, 1)
 		return
 	end
