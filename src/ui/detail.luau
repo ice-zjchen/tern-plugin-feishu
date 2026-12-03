@@ -182,8 +182,17 @@ local function meta_line(item: any): any
 end
 
 local function lede(item: any, model: any?, interactive: boolean): any
+	local cat_label = views.category_label(item.category)
+	local title_spans: { any } = {}
+	if cat_label then
+		local tone = if item.category == "issue" then "warning"
+			elseif item.category == "decision" or item.category == "customer" then "accent"
+			else "muted"
+		table.insert(title_spans, t("[" .. cat_label .. "] ", tone))
+	end
+	table.insert(title_spans, t(topic_title(item), "strong"))
 	local head: { any } = {
-		line({ t(topic_title(item), "strong") }, { key = "title", role = "fl.summary.title" }),
+		line(title_spans, { key = "title", role = "fl.summary.title" }),
 	}
 	if interactive and model then table.insert(head, actions(item, model)) end
 	local children: { any } = {

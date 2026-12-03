@@ -83,17 +83,40 @@ end
 -- The current source and, when the reader expands it, the four involvement
 -- filters (全部 / 涉及我 / 仅群发现 / 跨群). The toggle always names the active
 -- source, so a keyboard q/s cycle never hides what is in force.
+local CATEGORY_TONE: { [string]: string } = {
+	decision = "accent",
+	customer = "accent",
+	delivery = "muted",
+	issue = "warning",
+	intel = "muted",
+}
+
+local function category_tabs(model: any, facts: any): any?
+	local cat_nodes = {}
+	local cur_cat = model.category or "all"
+	for _, def in facts.categories or {} do
+		local caption = tostring(def.label or def.id)
+		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
+		table.insert(cat_nodes, ui.button(caption, {
+			key = "cat-" .. tostring(def.id),
+			role = if cur_cat == def.id then "fl.nav.source.option.current" else "fl.nav.source.option",
+			variant = "quiet", on = cur_cat == def.id, size = "sm",
+			actions = { click = "category=" .. tostring(def.id) },
+		}))
+	end
+	if #cat_nodes == 0 then return nil end
+	return ui.node("row", { key = "category-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, cat_nodes)
+end
+
 local function source_toggle(model: any): any
 	local current = model.filter or "all"
-	local caption = "筛选：" .. (SOURCE_LABELS[current] or current)
-	local cat = views.category_label(model.category)
-	if cat then caption ..= " · " .. cat end
+	local caption = "来源：" .. (SOURCE_LABELS[current] or current)
 	local open = model.sources_open == true
 	return ui.button(caption, {
 		key = "source-toggle",
 		role = if open then "fl.nav.source.toggle.on" else "fl.nav.source.toggle",
 		variant = "quiet", on = open, size = "sm",
-		title = if open then "收起筛选" else "展开来源与分类筛选",
+		title = if open then "收起来源筛选" else "展开来源筛选",
 		actions = { click = "toggle-sources" },
 	})
 end
@@ -112,36 +135,16 @@ local function source_options(model: any, facts: any): any?
 			actions = { click = "filter=" .. def.id },
 		}))
 	end
-	local cat_nodes = {}
-	local cur_cat = model.category or "all"
-	for _, def in facts.categories or {} do
-		local caption = tostring(def.label or def.id)
-		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
-		table.insert(cat_nodes, ui.button(caption, {
-			key = "cat-" .. tostring(def.id),
-			role = if cur_cat == def.id then "fl.nav.source.option.current" else "fl.nav.source.option",
-			variant = "quiet", on = cur_cat == def.id, size = "sm",
-			actions = { click = "category=" .. tostring(def.id) },
-		}))
-	end
-	if #nodes == 0 and #cat_nodes == 0 then return nil end
-	local rows: { any } = {}
-	if #nodes > 0 then
-		table.insert(rows, ui.node("row", { key = "source-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, nodes))
-	end
-	if #cat_nodes > 0 then
-		table.insert(rows, ui.node("row", { key = "category-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, cat_nodes))
-	end
-	if #rows == 1 then return rows[1] end
-	return ui.node("col", { key = "filter-drawer", role = "fl.nav.source.options", gap = "xs" }, rows)
+	if #nodes == 0 then return nil end
+	return ui.node("row", { key = "source-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, nodes)
 end
 
 
--- Primary shelf switch plus the single subordinate source control. Compact
--- keeps them on one toolbar row, with the options under it only on demand;
--- desktop stacks them left aligned above the list.
+-- Primary shelf switch, always-visible category filter bar, and subordinate
+-- source control.
 function queue.nav(model: any, facts: any, compact: boolean?): any
 	local shelves = shelf_tabs(model, facts, compact)
+	local categories = category_tabs(model, facts)
 	local toggle = source_toggle(model)
 	local options = source_options(model, facts)
 	if compact then
@@ -151,10 +154,14 @@ function queue.nav(model: any, facts: any, compact: boolean?): any
 		local children: { any } = {
 			ui.node("row", { key = "bar", role = "fl.nav.row", gap = "sm", align = "center", wrap = true }, bar),
 		}
+		if categories then table.insert(children, categories) end
 		if options then table.insert(children, options) end
 		return ui.node("col", { key = "nav", role = "fl.nav.compact", gap = "xs" }, children)
 	end
-	local children: { any } = { shelves, toggle }
+	local children: { any } = {}
+	if shelves then table.insert(children, shelves) end
+	if categories then table.insert(children, categories) end
+	table.insert(children, toggle)
 	if options then table.insert(children, options) end
 	return ui.node("col", { key = "nav", role = "fl.nav", gap = "xs" }, children)
 end
@@ -175,8 +182,6 @@ local function row(model: any, topic: any, selected: boolean): any
 		if #meta > 0 then table.insert(meta, t(" · ", "muted")) end
 		table.insert(meta, t(text, token or "muted"))
 	end
-	local cat_label = views.category_label(topic.category)
-	if cat_label then add("[" .. cat_label .. "]", "accent") end
 	local name = chat_name(topic)
 	if name then add(name) elseif chats > 1 then add(tostring(chats) .. " 群") end
 	if current and current.at ~= "" then
@@ -209,13 +214,17 @@ local function row(model: any, topic: any, selected: boolean): any
 	elseif topic.shelved == "always" then
 		add("手动恢复")
 	end
-	local title_row: { any } = {
-		ui.button(title(topic), {
-			key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",
-			title = if current and current.at ~= "" then current.at else title(topic),
-			actions = { click = "select=" .. topic.id },
-		}),
-	}
+	local title_row: { any } = {}
+	local cat_label = views.category_label(topic.category)
+	if cat_label then
+		local tone = CATEGORY_TONE[tostring(topic.category)] or "muted"
+		table.insert(title_row, line({ t("[" .. cat_label .. "]", tone) }, { key = "cat", role = "fl.queue.new" }))
+	end
+	table.insert(title_row, ui.button(title(topic), {
+		key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",
+		title = if current and current.at ~= "" then current.at else title(topic),
+		actions = { click = "select=" .. topic.id },
+	}))
 	if views.has_new_progress(topic) then
 		table.insert(title_row, line({ t(NEW_PROGRESS, "accent") }, { key = "new", role = "fl.queue.new" }))
 	end
