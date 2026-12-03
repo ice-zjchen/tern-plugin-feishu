@@ -1101,7 +1101,7 @@ function snapshot.decode(value: any, cfg: Config): Model?
 	-- cannot make a hidden or blocked topic observable again.
 	model.shelf = choice(stored.shelf, "shelf", views.SHELVES, "all")
 	if stored.category ~= nil then
-		model.category = choice(stored.category, "category", { "all", "decision", "customer", "delivery", "issue", "intel" }, "all")
+		model.category = choice(stored.category, "category", { "all", "decision", "customer", "oncall", "delivery", "issue", "intel" }, "all")
 	else
 		model.category = "all"
 	end

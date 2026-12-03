@@ -185,7 +185,7 @@ local function lede(item: any, model: any?, interactive: boolean): any
 	local cat_label = views.category_label(item.category)
 	local title_spans: { any } = {}
 	if cat_label then
-		local tone = if item.category == "issue" then "warning"
+		local tone = if item.category == "issue" or item.category == "oncall" then "warning"
 			elseif item.category == "decision" or item.category == "customer" then "accent"
 			else "muted"
 		table.insert(title_spans, t("[" .. cat_label .. "] ", tone))

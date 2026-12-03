@@ -53,11 +53,12 @@ views.SHELVES = { "all", "following", "shelved", "history" } :: { string }
 
 export type CategoryDef = { id: string, label: string }
 
-views.CATEGORY_IDS = { "decision", "customer", "delivery", "issue", "intel" } :: { string }
+views.CATEGORY_IDS = { "decision", "customer", "oncall", "delivery", "issue", "intel" } :: { string }
 views.CATEGORIES = {
 	{ id = "all", label = "全部类别" },
 	{ id = "decision", label = "决策" },
 	{ id = "customer", label = "对客" },
+	{ id = "oncall", label = "Oncall" },
 	{ id = "delivery", label = "推进" },
 	{ id = "issue", label = "异常" },
 	{ id = "intel", label = "情报" },
@@ -66,6 +67,7 @@ views.CATEGORIES = {
 local CATEGORY_LABEL: { [string]: string } = {
 	decision = "决策",
 	customer = "对客",
+	oncall = "Oncall",
 	delivery = "推进",
 	issue = "异常",
 	intel = "情报",
@@ -236,7 +238,7 @@ end
 
 -- Category counts under the active shelf and source filter, ignoring `sel.category`.
 function views.category_counts(topics: { Topic }, sel: Selection): { [string]: number }
-	local counts: { [string]: number } = { all = 0, decision = 0, customer = 0, delivery = 0, issue = 0, intel = 0 }
+	local counts: { [string]: number } = { all = 0, decision = 0, customer = 0, oncall = 0, delivery = 0, issue = 0, intel = 0 }
 	local probe: Selection = {
 		view = sel.view, filter = sel.filter, category = "all",
 		person = sel.person, bot_profile = sel.bot_profile, shelf = sel.shelf,

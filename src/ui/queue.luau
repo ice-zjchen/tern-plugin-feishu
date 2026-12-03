@@ -86,6 +86,7 @@ end
 local CATEGORY_TONE: { [string]: string } = {
 	decision = "accent",
 	customer = "accent",
+	oncall = "warning",
 	delivery = "muted",
 	issue = "warning",
 	intel = "muted",

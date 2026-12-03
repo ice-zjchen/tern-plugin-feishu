@@ -106,6 +106,7 @@ end
 local VALID_CATEGORIES: { [string]: boolean } = {
 	decision = true,
 	customer = true,
+	oncall = true,
 	delivery = true,
 	issue = true,
 	intel = true,

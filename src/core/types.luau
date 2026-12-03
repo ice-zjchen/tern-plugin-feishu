@@ -146,7 +146,7 @@ export type ProgressEntry = { summary: string, at: string, evidence: { ProgressE
 export type Shelf = "all" | "following" | "shelved" | "history"
 
 -- Nature-based topic categories aligned with daily leadership/product/tech workflow.
-export type TopicCategory = "decision" | "customer" | "delivery" | "issue" | "intel"
+export type TopicCategory = "decision" | "customer" | "oncall" | "delivery" | "issue" | "intel"
 -- `until_progress` is cleared by the next accepted change; `always` waits for an
 -- explicit restore. Persisted strings.
 export type Shelved = "until_progress" | "always"
