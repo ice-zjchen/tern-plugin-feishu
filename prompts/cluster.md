@@ -16,6 +16,7 @@
 - `delivery`（推进）：已定事项的工程与发布节奏：重点需求落地、日常班车、灰度/AB 放量、上架准出。
 - `issue`（异常）：内部研发自测 Bug（如 bug 反馈群）、线上 P1 应急、构建/打包阻塞、安全漏洞。
 - `intel`（情报）：竞品动态、AI 工具/方法探索、行业信息与非事务性观点交流。
+分类消歧规则：主动客户经营/拜访/POC/权益归 `customer`，被动客户报错/P1/P2 售后工单归 `oncall`；外部客户报的故障归 `oncall`，内部自测 Bug/全站应急/构建阻塞归 `issue`；未拍板/改方向/换负责人归 `decision`，已拍板按节奏开发发版归 `delivery`。
 
 **约束与上下文**：`forced_target` 表示该簇的目标已被本地确定，必须 attach 到它；`topic_id` 与 `forced_target.topic_id` 完全一致，不能 create、noise 或换成别的议题。带 `correction_id` 时这是人工纠正后的锁定重评，只能 attach 到该目标并给出一次有据变化或 `unchanged`，不得再判 noise、不得新建或改写归属。`readonly_context` 是同线程已提交前缀的消息，只用来理解 `messages` 里的指代（例如「回滚吧」指回什么），不是本簇待判消息，也不能作为进展证据引用；它里面的旧结论不构成新进展。
 

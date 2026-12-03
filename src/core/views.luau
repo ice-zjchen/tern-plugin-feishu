@@ -51,18 +51,27 @@ end
 -- storage format.
 views.SHELVES = { "all", "following", "shelved", "history" } :: { string }
 
-export type CategoryDef = { id: string, label: string }
+export type CategoryDef = { id: string, label: string, hint: string? }
 
 views.CATEGORY_IDS = { "decision", "customer", "oncall", "delivery", "issue", "intel" } :: { string }
 views.CATEGORIES = {
-	{ id = "all", label = "全部类别" },
-	{ id = "decision", label = "决策" },
-	{ id = "customer", label = "对客" },
-	{ id = "oncall", label = "Oncall" },
-	{ id = "delivery", label = "推进" },
-	{ id = "issue", label = "异常" },
-	{ id = "intel", label = "情报" },
+	{ id = "all", label = "全部类别", hint = "显示全部类别的动态" },
+	{ id = "decision", label = "决策", hint = "方向拍板、边界取舍、合作洽谈、项目交接与重要方案评审" },
+	{ id = "customer", label = "对客", hint = "主动的客户拓展、拜访、POC 交付、商务权益与大客户经营（不含售后工单）" },
+	{ id = "oncall", label = "Oncall", hint = "被动的客户售后工单（P1/P2）与客户环境报错排查结单" },
+	{ id = "delivery", label = "推进", hint = "已拍板事项的研发与发布节奏：重点需求、日常班车、灰度/AB 放量、上架准出" },
+	{ id = "issue", label = "异常", hint = "内部自测 Bug、全站 P1 应急、构建/打包阻塞与安全漏洞" },
+	{ id = "intel", label = "情报", hint = "竞品动态、AI 工具/工作流探索、行业信息与观点交流" },
 } :: { CategoryDef }
+
+local CATEGORY_HINT: { [string]: string } = {}
+for _, def in views.CATEGORIES do
+	if def.hint then CATEGORY_HINT[def.id] = def.hint end
+end
+
+function views.category_hint(id: any): string?
+	return if type(id) == "string" then CATEGORY_HINT[id] else nil
+end
 
 local CATEGORY_LABEL: { [string]: string } = {
 	decision = "决策",

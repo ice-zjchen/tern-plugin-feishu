@@ -103,6 +103,7 @@ local function category_tabs(model: any, facts: any): any?
 			key = "cat-" .. tostring(def.id),
 			role = if cur_cat == def.id then "fl.nav.source.option.current" else "fl.nav.source.option",
 			variant = "quiet", on = cur_cat == def.id, size = "sm",
+			title = def.hint,
 			actions = { click = "category=" .. tostring(def.id) },
 		}))
 	end
@@ -196,7 +197,9 @@ local function row(model: any, topic: any, selected: boolean): any
 	local cat_label = views.category_label(topic.category)
 	if cat_label then
 		local tone = CATEGORY_TONE[tostring(topic.category)] or "muted"
-		table.insert(footer_items, line({ t(cat_label, tone) }, { key = "cat", role = "fl.queue.cat" }))
+		table.insert(footer_items, line({ t(cat_label, tone) }, {
+			key = "cat", role = "fl.queue.cat", title = views.category_hint(topic.category),
+		}))
 	end
 	local meta: { any } = {}
 	local function add(text: string, token: string?)

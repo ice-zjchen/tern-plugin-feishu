@@ -2099,7 +2099,7 @@ function update.facts(model: Model): any
 	local cat_counts = views.category_counts(model.topics, selection(model))
 	local categories = {}
 	for _, c in views.CATEGORIES do
-		table.insert(categories, { id = c.id, label = c.label, count = cat_counts[c.id] or 0 })
+		table.insert(categories, { id = c.id, label = c.label, hint = c.hint, count = cat_counts[c.id] or 0 })
 	end
 	for _, t in model.topics do if t.analysis.phase == "running" then running += 1 end end
 	local m = current(model)
