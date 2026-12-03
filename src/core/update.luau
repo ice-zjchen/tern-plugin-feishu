@@ -50,7 +50,7 @@ local function may_observe(model: Model): boolean
 end
 
 local function selection(model: Model): views.Selection
-	return { view = "observed", filter = model.filter, shelf = model.shelf }
+	return { view = "observed", filter = model.filter, category = model.category or "all", shelf = model.shelf }
 end
 
 local function current(model: Model): Topic?
@@ -1452,6 +1452,11 @@ local function action(model: Model, event: Event, out: { Effect })
 		model.filter = value
 		model.selected, model.reading = nil, nil
 		reselect(model, 1)
+	elseif name == "category" then
+		if not views.category_known(value) then return end
+		model.category = value
+		model.selected, model.reading = nil, nil
+		reselect(model, 1)
 	elseif name == "person" then
 		if model.view == "bot" then return end
 		model.person = if model.person == value then nil else value
@@ -2002,6 +2007,11 @@ function update.facts(model: Model): any
 		for _, it in model.topics do if views.shows(sel, it) then count += 1 end end
 		table.insert(filters, { id = f.id, label = f.label, count = count })
 	end
+	local cat_counts = views.category_counts(model.topics, selection(model))
+	local categories = {}
+	for _, c in views.CATEGORIES do
+		table.insert(categories, { id = c.id, label = c.label, count = cat_counts[c.id] or 0 })
+	end
 	for _, t in model.topics do if t.analysis.phase == "running" then running += 1 end end
 	local m = current(model)
 	local dialog = topic.find(model, model.dialog)
@@ -2009,7 +2019,7 @@ function update.facts(model: Model): any
 	local progress = if m then views.progress(m) else {}
 	local current_progress = if m then views.current_progress(m) else nil
 	return {
-		running = running, views = defs, filters = filters, shelves = shelves,
+		running = running, views = defs, filters = filters, categories = categories, shelves = shelves,
 		queue = queue(model),
 		has_more = update.has_more(model),
 		item = m, dialog_item = dialog,

@@ -792,6 +792,7 @@ end
 -- A creator for deterministic clustering and local routing. Inserts the topic.
 export type Seed = {
 	title: string?, summary: string?, entities: { string }?,
+	category: types.TopicCategory?,
 	involvement: string?, related_topics: { any }?,
 	buckets: { MessageSeed }, signals: any?, created_at: string?, updated_at: string?,
 }
@@ -808,7 +809,7 @@ function topic.new(model: Model, seed: Seed, now: number): Topic
 			participants = {}, participant_ids = {}, entities = if seed.entities then table.clone(seed.entities) else {},
 		},
 		involvement = "ambient", related_topics = {}, resolution_hint = nil, reply_targets = {},
-		progress_seq = 0, read_progress = 0,
+		progress_seq = 0, read_progress = 0, category = seed.category,
 		analysis = initial_analysis(), disposition = nil, task = nil,
 		edits = {}, talk = {}, reopened = nil,
 		bot_profile = nil, instruction = nil, auto_task = nil,

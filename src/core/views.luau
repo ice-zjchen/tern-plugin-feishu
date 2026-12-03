@@ -51,6 +51,34 @@ end
 -- storage format.
 views.SHELVES = { "all", "following", "shelved", "history" } :: { string }
 
+export type CategoryDef = { id: string, label: string }
+
+views.CATEGORY_IDS = { "decision", "customer", "delivery", "issue", "intel" } :: { string }
+views.CATEGORIES = {
+	{ id = "all", label = "全部类别" },
+	{ id = "decision", label = "决策" },
+	{ id = "customer", label = "对客" },
+	{ id = "delivery", label = "推进" },
+	{ id = "issue", label = "异常" },
+	{ id = "intel", label = "情报" },
+} :: { CategoryDef }
+
+local CATEGORY_LABEL: { [string]: string } = {
+	decision = "决策",
+	customer = "对客",
+	delivery = "推进",
+	issue = "异常",
+	intel = "情报",
+}
+
+function views.category_known(id: any): boolean
+	return type(id) == "string" and (id == "all" or CATEGORY_LABEL[id] ~= nil)
+end
+
+function views.category_label(id: any): string?
+	return if type(id) == "string" then CATEGORY_LABEL[id] else nil
+end
+
 function views.shelf_known(id: any): boolean
 	return type(id) == "string" and (id == "all" or id == "following" or id == "shelved" or id == "history")
 end
@@ -105,7 +133,7 @@ function views.filter_known(id: any): boolean
 	return type(id) == "string" and FILTER_BY_ID[id] ~= nil
 end
 
-export type Selection = { view: string, filter: string?, person: string?, bot_profile: string?, shelf: types.Shelf? }
+export type Selection = { view: string, filter: string?, category: string?, person: string?, bot_profile: string?, shelf: types.Shelf? }
 
 function views.bot_label(name: string?): string
 	return if name and string.find(name, "%S") then "@" .. name else "@机器人"
@@ -140,6 +168,9 @@ local function base_shows(sel: Selection, t: Topic): boolean
 	if t.hidden then return false end
 	if t.bot_profile ~= nil and t.bot_profile ~= "" then return false end
 	if sel.person and not mentions_person(t, sel.person) then return false end
+	if sel.category and sel.category ~= "all" and CATEGORY_LABEL[sel.category] ~= nil then
+		if t.category ~= sel.category then return false end
+	end
 	return filter_holds(sel, t)
 end
 
@@ -197,6 +228,24 @@ function views.shelf_counts(topics: { Topic }, sel: Selection): { all: number, f
 					counts.history += 1
 				end
 				if t.followed == true then counts.following += 1 end
+			end
+		end
+	end
+	return counts
+end
+
+-- Category counts under the active shelf and source filter, ignoring `sel.category`.
+function views.category_counts(topics: { Topic }, sel: Selection): { [string]: number }
+	local counts: { [string]: number } = { all = 0, decision = 0, customer = 0, delivery = 0, issue = 0, intel = 0 }
+	local probe: Selection = {
+		view = sel.view, filter = sel.filter, category = "all",
+		person = sel.person, bot_profile = sel.bot_profile, shelf = sel.shelf,
+	}
+	for _, t in topics do
+		if views.shows(probe, t) then
+			counts.all += 1
+			if t.category and counts[t.category] ~= nil then
+				counts[t.category] += 1
 			end
 		end
 	end
@@ -268,7 +317,6 @@ function views.counts(topics: { Topic }, bot_profile: string?): { [string]: numb
 	end
 	return counts
 end
-
 -- The workbench tab's name: the fixed prefix `飞书｜`, then the observed count
 -- and the bot slice when it has any, to fit Tern's 220px tab name.
 function views.tab_name(topics: { Topic }, loading: boolean, problem: string?): string

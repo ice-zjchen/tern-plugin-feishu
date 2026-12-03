@@ -144,6 +144,9 @@ export type ProgressEntry = { summary: string, at: string, evidence: { ProgressE
 
 -- The reader's bookmarks over the observed feed. Shelf ids are storage format.
 export type Shelf = "all" | "following" | "shelved" | "history"
+
+-- Nature-based topic categories aligned with daily leadership/product/tech workflow.
+export type TopicCategory = "decision" | "customer" | "delivery" | "issue" | "intel"
 -- `until_progress` is cleared by the next accepted change; `always` waits for an
 -- explicit restore. Persisted strings.
 export type Shelved = "until_progress" | "always"
@@ -195,6 +198,8 @@ export type Topic = {
 	-- Reader bookmarks over the feed; never used for scope or authorization.
 	followed: boolean?,
 	shelved: Shelved?,
+	-- Optional nature category assigned at topic creation (or updated on clear pivot).
+	category: TopicCategory?,
 	-- Recall pool lifecycle: moved to historical pool after continuous coverage
 	-- without new messages (`dormant_at`), or when all sources exited monitoring
 	-- (`observation_stopped`). Never implies business completion.
@@ -378,6 +383,8 @@ export type Model = {
 	view: string,
 	-- 全部 / 涉及我 / 仅群发现 / 跨群, applied on top of the stage view.
 	filter: string,
+	-- Optional category filter ("all" | TopicCategory). Persisted.
+	category: string?,
 	-- Disclosure state for the source picker, never persisted.
 	sources_open: boolean?,
 	-- Reader shelf: 全部议题 / 关注 / 已收起. Persisted; independent of `filter`.

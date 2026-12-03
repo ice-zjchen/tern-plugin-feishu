@@ -63,7 +63,12 @@ local function unit_card(unit: any, compact: boolean, forced_map: { [string]: st
 	local forced = (forced_map and forced_map[unit.cluster_id]) or unit.pinned_topic_id
 	return {
 		cluster_id = unit.cluster_id,
-		chat = { id = unit.chat_id, name = text.clip(unit.chat_name, 64), type = unit.chat_type },
+		chat = {
+			id = unit.chat_id,
+			name = text.clip(unit.chat_name, 64),
+			type = unit.chat_type,
+			container = cluster.chat_kind(unit.chat_name, unit.chat_type),
+		},
 		root_id = unit.root_id,
 		entities = if compact then nil else unit.entities,
 		message_count = #unit.messages,

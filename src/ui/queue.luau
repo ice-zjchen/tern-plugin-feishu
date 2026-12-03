@@ -85,13 +85,15 @@ end
 -- source, so a keyboard q/s cycle never hides what is in force.
 local function source_toggle(model: any): any
 	local current = model.filter or "all"
-	local caption = "来源：" .. (SOURCE_LABELS[current] or current)
+	local caption = "筛选：" .. (SOURCE_LABELS[current] or current)
+	local cat = views.category_label(model.category)
+	if cat then caption ..= " · " .. cat end
 	local open = model.sources_open == true
 	return ui.button(caption, {
 		key = "source-toggle",
 		role = if open then "fl.nav.source.toggle.on" else "fl.nav.source.toggle",
 		variant = "quiet", on = open, size = "sm",
-		title = if open then "收起来源筛选" else "展开来源筛选",
+		title = if open then "收起筛选" else "展开来源与分类筛选",
 		actions = { click = "toggle-sources" },
 	})
 end
@@ -110,8 +112,28 @@ local function source_options(model: any, facts: any): any?
 			actions = { click = "filter=" .. def.id },
 		}))
 	end
-	if #nodes == 0 then return nil end
-	return ui.node("row", { key = "source-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, nodes)
+	local cat_nodes = {}
+	local cur_cat = model.category or "all"
+	for _, def in facts.categories or {} do
+		local caption = tostring(def.label or def.id)
+		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
+		table.insert(cat_nodes, ui.button(caption, {
+			key = "cat-" .. tostring(def.id),
+			role = if cur_cat == def.id then "fl.nav.source.option.current" else "fl.nav.source.option",
+			variant = "quiet", on = cur_cat == def.id, size = "sm",
+			actions = { click = "category=" .. tostring(def.id) },
+		}))
+	end
+	if #nodes == 0 and #cat_nodes == 0 then return nil end
+	local rows: { any } = {}
+	if #nodes > 0 then
+		table.insert(rows, ui.node("row", { key = "source-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, nodes))
+	end
+	if #cat_nodes > 0 then
+		table.insert(rows, ui.node("row", { key = "category-options", role = "fl.nav.source.options", gap = "xs", wrap = true }, cat_nodes))
+	end
+	if #rows == 1 then return rows[1] end
+	return ui.node("col", { key = "filter-drawer", role = "fl.nav.source.options", gap = "xs" }, rows)
 end
 
 
@@ -153,6 +175,8 @@ local function row(model: any, topic: any, selected: boolean): any
 		if #meta > 0 then table.insert(meta, t(" · ", "muted")) end
 		table.insert(meta, t(text, token or "muted"))
 	end
+	local cat_label = views.category_label(topic.category)
+	if cat_label then add("[" .. cat_label .. "]", "accent") end
 	local name = chat_name(topic)
 	if name then add(name) elseif chats > 1 then add(tostring(chats) .. " 群") end
 	if current and current.at ~= "" then

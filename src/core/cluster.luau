@@ -80,6 +80,43 @@ local function ignores(cfg: any, chat_name: string): boolean
 	return false
 end
 
+-- Classifies a chat container so the observer respects Feishu's natural thread
+-- boundaries instead of splitting single-issue dedicated groups or 1-on-1 DMs.
+local DEDICATED_PATTERNS = {
+	"p0:", "p1:", "p2:", "p3:",
+	"需求同步群", "专项群", "班车", "hotfix", "应急",
+	"售后", "运维支持", "沟通群", "poc", "上架", "项目群",
+}
+
+function cluster.chat_kind(chat_name: string?, chat_type: string?): "dedicated" | "dm" | "general"
+	if chat_type == "p2p" then
+		return "dm"
+	end
+	local lower = string.lower(tostring(chat_name or ""))
+	if lower ~= "" then
+		for _, pattern in DEDICATED_PATTERNS do
+			if string.find(lower, pattern, 1, true) ~= nil then
+				return "dedicated"
+			end
+		end
+	end
+	return "general"
+end
+
+local VALID_CATEGORIES: { [string]: boolean } = {
+	decision = true,
+	customer = true,
+	delivery = true,
+	issue = true,
+	intel = true,
+}
+
+local function parse_category(value: any): string?
+	if type(value) ~= "string" then return nil end
+	local clean = string.lower(trim(value))
+	return if VALID_CATEGORIES[clean] then clean else nil
+end
+
 -- Hidden before any model sees it: rule hide, or an ignored chat name.
 function cluster.hidden(cfg: any, chat_id: string, chat_name: string): boolean
 	local rule = rule_of(cfg, chat_id)
@@ -269,6 +306,7 @@ local function card_of(topic: any, kind: string): any
 		status = if is_revivable(topic) then (if topic.observation_stopped then "observation_stopped" else "dormant")
 			else topic.disposition or "pending",
 		title = topic.title or "",
+		category = topic.category,
 		summary = summary_of(topic),
 		entities = entity_list,
 		chat_ids = chat_ids,
@@ -1497,7 +1535,8 @@ function cluster.apply_partial(model: any, request: any, routes: any, opts: any)
 		end
 
 		local item: any = { unit = unit, action = action, progress = progress, cid = cid,
-			explicit_unchanged = route.progress == "unchanged" }
+			explicit_unchanged = route.progress == "unchanged",
+			category = parse_category(route.category) }
 		-- Forced / locked-target validation (corrections or pinned threads).
 		if forced_id then
 			local pin = find_topic(model, forced_id)
@@ -1782,6 +1821,7 @@ function cluster.apply_partial(model: any, request: any, routes: any, opts: any)
 			local unit = item.unit
 			local seed = {
 				title = item.title, summary = item.summary, entities = item.entities,
+				category = item.category,
 				related_topics = item.related,
 				buckets = { { chat_id = unit.chat_id, chat_name = unit.chat_name, chat_type = unit.chat_type, messages = unit.messages } },
 			}
@@ -1821,6 +1861,9 @@ function cluster.apply_partial(model: any, request: any, routes: any, opts: any)
 				end
 				if is_revivable(target) then
 					topic_lib.revive(target)
+				end
+				if item.category ~= nil then
+					target.category = item.category
 				end
 				for _, message in unit.messages do
 					local raw: any = table.clone(message)

@@ -174,6 +174,8 @@ local function meta_line(item: any): any
 	if short ~= "" then table.insert(parts, "最近消息 " .. short) end
 	local who = participants(item, 3)
 	if who ~= "" then table.insert(parts, who) end
+	local cat_label = views.category_label(item.category)
+	if cat_label then table.insert(parts, 1, "[" .. cat_label .. "]") end
 	return line({ t(table.concat(parts, " · "), "muted") }, {
 		key = "meta", role = "fl.summary.meta", title = if full ~= "" then full else nil,
 	})

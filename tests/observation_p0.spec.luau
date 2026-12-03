@@ -523,4 +523,54 @@ t.test("coverage views report quiet-group watermark advancement and partial fail
 	t.eq(restored.source_coverage["c_test"].watermark, "2026-11-01T16:00:00Z")
 end)
 
+t.test("chat_kind classifies dedicated groups, DMs and general groups accurately", function()
+	t.eq(cluster.chat_kind("Trae 企业版（tob） P2:陈昌頡 麒麟系统问题", "group"), "dedicated")
+	t.eq(cluster.chat_kind("【TOB】支持 repowiki功能 - [需求同步群]", "group"), "dedicated")
+	t.eq(cluster.chat_kind("【IDE+Work】[3.4.x] 12.01 日常班车", "group"), "dedicated")
+	t.eq(cluster.chat_kind("凯捷Trae saas沟通群内部", "group"), "dedicated")
+	t.eq(cluster.chat_kind("张皓洋", "p2p"), "dm")
+	t.eq(cluster.chat_kind("TRAE ToB 端研发", "group"), "general")
+	t.eq(cluster.chat_kind("team bug反馈群", "group"), "general")
+end)
+
+t.test("topic categories commit, filter, count, update on pivot, and round-trip in snapshot", function()
+	local m = make_model(1793527200)
+	local m1 = make_msg("m1", "c_cust", "亚信客户沟通群", "2026-11-01 10:00:00", "客户反馈统计偏低", "m1")
+	local m2 = make_msg("m2", "c_dec", "软件工厂研发小群", "2026-11-01 10:05:00", "确认由方远接手", "m2")
+	m.pending_clusters["c_cust:m1"] = make_cluster("c_cust:m1", "c_cust", "亚信客户沟通群", { m1 })
+	m.pending_clusters["c_dec:m2"] = make_cluster("c_dec:m2", "c_dec", "软件工厂研发小群", { m2 })
+
+	local plan = cluster.next(m, m.cfg)
+	local res = cluster.apply_partial(m, plan.batch, {
+		{ cluster_id = "c_cust:m1", action = "create", temp_id = "n1", title = "亚信统计偏低", category = "customer", entities = {},
+			progress = { summary = "确认版本 3.4.29 正在灰度。", evidence = { { chat_id = "c_cust", message_id = "m1" } } } },
+		{ cluster_id = "c_dec:m2", action = "create", temp_id = "n2", title = "Delivery AI 接手安排", category = "decision", entities = {},
+			progress = { summary = "确认由方远接手。", evidence = { { chat_id = "c_dec", message_id = "m2" } } } },
+	}, { cfg = m.cfg, now = m.cfg.now })
+	t.eq(res.ok, true)
+	t.eq(#m.topics, 2)
+
+	local counts = views.category_counts(m.topics, { view = "observed", filter = "all", shelf = "all" })
+	t.eq(counts.all, 2)
+	t.eq(counts.customer, 1)
+	t.eq(counts.decision, 1)
+	t.eq(counts.issue, 0)
+
+	update.apply(m, { type = "action", name = "category", value = "customer" })
+	local facts = update.facts(m)
+	t.eq(#facts.queue, 1)
+	t.eq(facts.queue[1].category, "customer")
+
+	-- Snapshot preserves both topic.category and model.category
+	local restored: any = snapshot.decode(snapshot.encode(m), m.cfg)
+	t.eq(restored.category, "customer")
+	local found_cust, found_dec = false, false
+	for _, it in restored.topics do
+		if it.category == "customer" then found_cust = true end
+		if it.category == "decision" then found_dec = true end
+	end
+	t.eq(found_cust, true)
+	t.eq(found_dec, true)
+end)
+
 t.done()

@@ -740,6 +740,9 @@ local function read_topic(value: any, path: string): Topic
 	topic.read_progress = if seen == nil then topic_lib.latest_progress_seq(topic) else math.min(seen, high)
 	topic.dormant_at = optional_string(t.dormant_at, path .. ".dormant_at")
 	topic.observation_stopped = optional_boolean(t.observation_stopped, path .. ".observation_stopped")
+	if t.category ~= nil then
+		topic.category = choice(t.category, path .. ".category", views.CATEGORY_IDS) :: types.TopicCategory
+	end
 	if t.pending_reeval ~= nil then
 		local reeval: { [string]: string } = {}
 		for cid, mid in object(t.pending_reeval, path .. ".pending_reeval") do
@@ -1097,6 +1100,11 @@ function snapshot.decode(value: any, cfg: Config): Model?
 	-- The reader shelf is a list preference, never a scope: a saved bookmark
 	-- cannot make a hidden or blocked topic observable again.
 	model.shelf = choice(stored.shelf, "shelf", views.SHELVES, "all")
+	if stored.category ~= nil then
+		model.category = choice(stored.category, "category", { "all", "decision", "customer", "delivery", "issue", "intel" }, "all")
+	else
+		model.category = "all"
+	end
 	model.thread_view = choice(stored.thread_view, "thread_view", { "chat", "timeline" }, "chat")
 	-- Reply drafts, command input and target selection are transient editing
 	-- state. Loading never resumes them: the observation pane opens read-only.
@@ -1240,7 +1248,7 @@ local function encode_topic(topic: Topic): any
 		involvement = topic.involvement, related_topics = copy_data(topic.related_topics, "related_topics"),
 		progress = progress, progress_seq = topic.progress_seq, read_progress = topic.read_progress,
 		checked = if topic.checked and #topic.checked > 0 then copy_data(topic.checked, "checked") else nil,
-		followed = topic.followed, shelved = topic.shelved,
+		followed = topic.followed, shelved = topic.shelved, category = topic.category,
 		dormant_at = topic.dormant_at, observation_stopped = topic.observation_stopped,
 		pending_reeval = if topic.pending_reeval then copy_data(topic.pending_reeval, "pending_reeval") else nil,
 		resolution_hint = topic.resolution_hint, reply_targets = targets,
@@ -1307,7 +1315,7 @@ function snapshot.encode(model: Model): any
 	end
 	local stored: any = {
 		version = 4, topics = {}, images = {}, interrupted_chat = model.talking,
-		me = model.me, view = model.view, filter = model.filter, shelf = model.shelf, thread_view = model.thread_view,
+		me = model.me, view = model.view, filter = model.filter, category = model.category, shelf = model.shelf, thread_view = model.thread_view,
 		target = model.target, person = model.person, selected = model.selected,
 		page = model.page, mode = model.mode, command = model.command, command_cursor = model.command_cursor,
 		draft_cursor = model.draft_cursor, settings_cursor = model.settings_cursor, field_cursor = model.field_cursor,

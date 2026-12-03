@@ -9,7 +9,7 @@ local input = {}
 -- Actions the observation surface may emit. Everything else (reply, task,
 -- archive, mute, split, merge, triage, command) has neither rendering nor a key.
 local VISIBLE_ACTIONS: { [string]: boolean } = {
-	refresh = true, ["load-more"] = true, settings = true, filter = true, shelf = true,
+	refresh = true, ["load-more"] = true, settings = true, filter = true, category = true, shelf = true,
 	["toggle-sources"] = true,
 	["toggle-health"] = true, ["reopen-review"] = true,
 	["review-reread"] = true, ["review-pick"] = true, ["review-correct"] = true, ["review-cancel"] = true,
