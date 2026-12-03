@@ -112,6 +112,17 @@ local function health_sources(model: any, h: any): any?
 			else "本轮尚未采集任何来源。"
 		table.insert(rows, line({ t(note, "muted") }, { role = "fl.health.empty" }))
 	end
+	local days = tonumber(model.cfg.settings.lookback_days) or 7
+	local btn_label = if model.confirm_recluster
+		then "确认重新聚合最近 " .. tostring(days) .. " 天？"
+		else "重新聚合最近 " .. tostring(days) .. " 天"
+	table.insert(rows, ui.node("row", { key = "recluster-row", gap = "sm", align = "center" }, {
+		ui.button(btn_label, {
+			key = "recluster", size = "sm", variant = "quiet", on = model.confirm_recluster == true,
+			title = "按当前屏蔽词和来源范围重新聚合最近 " .. tostring(days) .. " 天议题（保留机器人指令和更早历史）",
+			actions = { click = "recluster-recent" },
+		}),
+	}))
 	return ui.node("col", { key = "sources", role = "fl.health.sources", gap = "xs" }, rows)
 end
 

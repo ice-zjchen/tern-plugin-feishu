@@ -597,4 +597,45 @@ t.test("restricted-mode chats mark stopped without global failure banner and dup
 	t.eq(m.problem, "network timeout")
 end)
 
+t.test("recluster-recent requires two-step confirm, clears window topics/watermarks, and keeps bot & older history", function()
+	local now = 1796290000 -- 2026-12-03
+	local m = make_model(now, { lookback_days = 7 })
+	local recent = topic.new(m, {
+		title = "近期普通议题",
+		buckets = { { chat_id = "c1", chat_name = "群1", chat_type = "group", messages = { make_msg("m1", "c1", "群1", "2026-12-02 10:00:00", "近期消息", "m1") } } },
+	}, now)
+	local older = topic.new(m, {
+		title = "更早历史议题",
+		buckets = { { chat_id = "c2", chat_name = "群2", chat_type = "group", messages = { make_msg("m2", "c2", "群2", "2026-11-10 10:00:00", "历史消息", "m2") } } },
+	}, now)
+	local bot = topic.new(m, {
+		title = "机器人指令",
+		buckets = { { chat_id = "c1", chat_name = "群1", chat_type = "group", messages = { make_msg("m3", "c1", "群1", "2026-12-03 10:00:00", "@机器人 处理", "m3") } } },
+	}, now)
+	bot.bot_profile = "feishu-bot"
+	m.chat_watermarks["c1"] = "2026-12-03T08:00:00Z"
+	m.seen_message_ids["m1"] = { chat_id = "c1", time = "2026-12-02 10:00:00" }
+	m.seen_message_ids["m2"] = { chat_id = "c2", time = "2026-11-10 10:00:00" }
+
+	-- First click arms confirmation without deleting anything
+	update.apply(m, { type = "action", name = "recluster-recent" })
+	t.eq(m.confirm_recluster, true)
+	t.eq(#m.topics, 3)
+
+	-- Second click executes reset, keeps bot + older (marked dormant), rolls back watermark, triggers fetch
+	local out = update.apply(m, { type = "action", name = "recluster-recent" })
+	t.eq(m.confirm_recluster, nil)
+	t.eq(#m.topics, 2)
+	t.eq(topic.find(m, recent.id), nil)
+	t.eq(topic.find(m, bot.id) ~= nil, true)
+	t.eq(topic.find(m, older.id) ~= nil, true)
+	t.eq(older.dormant_at ~= nil, true)
+	t.eq(m.seen_message_ids["m1"], nil)
+	t.eq(m.seen_message_ids["m2"] ~= nil, true)
+	t.eq(m.chat_watermarks["c1"] < "2026-12-03T00:00:00Z", true)
+	local has_fetch = false
+	for _, eff in out do if eff.type == "fetch" then has_fetch = true end end
+	t.eq(has_fetch, true)
+end)
+
 t.done()

@@ -12,6 +12,7 @@ local topic = require("./topic")
 local status = require("./status")
 local views = require("./views")
 local text = require("../shared/text")
+local time_lib = require("../shared/time")
 local markup = require("../shared/markup")
 local schema = require("../shared/schema")
 local cluster = require("./cluster")
@@ -1294,6 +1295,7 @@ local function action(model: Model, event: Event, out: { Effect })
 	local name, value = event.name, event.value
 	local m = current(model)
 	if name ~= "more" then model.more_for = nil end
+	if name ~= "recluster-recent" then model.confirm_recluster = nil end
 	if name == "toggle-sources" then
 		if not model.dialog and not model.page then model.sources_open = not model.sources_open end
 		return
@@ -1460,6 +1462,78 @@ local function action(model: Model, event: Event, out: { Effect })
 		model.marked = {}
 		model.command, model.command_cursor, model.flash = "", 0, nil
 		reselect(model, 1)
+	elseif name == "recluster-recent" then
+		local days = math.max(1, tonumber(model.cfg.settings.lookback_days) or 7)
+		if model.confirm_recluster ~= true then
+			model.confirm_recluster = true
+			model.flash = "再次点击以按当前屏蔽/来源规则重新聚合最近 " .. tostring(days) .. " 天议题"
+			return
+		end
+		model.confirm_recluster = nil
+		local now = model.cfg.now
+		local cutoff_epoch = now - days * 86400
+		local cutoff_iso = time_lib.iso_utc(cutoff_epoch)
+		local cutoff_local = os.date("%Y-%m-%d %H:%M", cutoff_epoch) :: string
+		-- Keep bot command topics and older-than-window history untouched;
+		-- drop ordinary topics from the recluster window so new filter rules apply cleanly.
+		local kept: { Topic } = {}
+		local removed = 0
+		for _, item in model.topics do
+			if topic.protected(item) then
+				table.insert(kept, item)
+			elseif views.latest(item) >= cutoff_local then
+				removed += 1
+			else
+				if item.disposition ~= "archived" and item.disposition ~= "replied" and not item.dormant_at then
+					item.dormant_at = cutoff_local
+				end
+				table.insert(kept, item)
+			end
+		end
+		model.topics = kept
+		for cid, wm in model.chat_watermarks do
+			if type(wm) == "string" and wm > cutoff_iso then
+				model.chat_watermarks[cid] = cutoff_iso
+			end
+		end
+		if model.source_coverage then
+			for _, cov in model.source_coverage do
+				if type(cov.watermark) == "string" and cov.watermark > cutoff_iso then
+					cov.watermark = cutoff_iso
+				end
+				cov.error = nil
+				cov.last_error_at = nil
+				cov.stopped = nil
+			end
+		end
+		for mid, entry in model.seen_message_ids do
+			local ts = if type(entry) == "table" then tostring(entry.time or "") else ""
+			if ts == "" or ts >= cutoff_local then model.seen_message_ids[mid] = nil end
+		end
+		for mid, entry in model.noise_receipts do
+			local ts = if type(entry) == "table" then tostring(entry.time or "") elseif type(entry) == "string" then entry else ""
+			if ts == "" or ts >= cutoff_local then model.noise_receipts[mid] = nil end
+		end
+		model.pending_clusters = {}
+		model.unit_failures = {}
+		model.quarantined = {}
+		model.cursors = {}
+		model.problem = nil
+		model.cluster_fail_streak = 0
+		model.cluster_backoff_until = nil
+		model.cluster_backoff_step = nil
+		model.cluster_auth_paused = nil
+		model.cluster_retry_batch = nil
+		model.cluster_split_limit = nil
+		invalidate_clusters(model)
+		model.page = nil
+		model.health_open = nil
+		model.selected = nil
+		topic.apply_rules(model)
+		reselect(model, nil)
+		model.flash = "已清理最近 " .. tostring(days) .. " 天的 " .. tostring(removed) .. " 个旧议题，正在按新规则重新聚合…"
+		emit(out, { type = "save-now" })
+		refresh(model, false, out)
 	elseif name == "filter" then
 		if not views.filter_known(value) then return end
 		model.filter = value

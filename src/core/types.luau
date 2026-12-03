@@ -387,6 +387,8 @@ export type Model = {
 	category: string?,
 	-- Disclosure state for the source picker, never persisted.
 	sources_open: boolean?,
+	-- Two-step confirmation for manual re-clustering. Transient, never saved.
+	confirm_recluster: boolean?,
 	-- Reader shelf: 全部议题 / 关注 / 已收起. Persisted; independent of `filter`.
 	shelf: Shelf,
 	-- Which topic has its progress-expansion open. Transient, never saved.

@@ -18,8 +18,8 @@ local VISIBLE_ACTIONS: { [string]: boolean } = {
 	["queue-page"] = true,
 	["thread-view"] = true, ["open-chat"] = true, ["open-evidence"] = true,
 	related = true, ["open-thread"] = true, ["close-thread"] = true, ["close-more"] = true, back = true,
-	-- Settings page controls (choice chips and legacy conversation-rule removal).
-	set = true, ["rule-del"] = true,
+	-- Settings page controls (choice chips, manual recluster and legacy rule removal).
+	set = true, ["rule-del"] = true, ["recluster-recent"] = true,
 }
 
 -- Bookmark actions carry the topic id verbatim, either as a row cell's `item`
