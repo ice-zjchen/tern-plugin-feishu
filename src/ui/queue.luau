@@ -95,8 +95,9 @@ local function category_tabs(model: any, facts: any): any?
 	local cat_nodes = {}
 	local cur_cat = model.category or "all"
 	for _, def in facts.categories or {} do
-		local caption = tostring(def.label or def.id)
-		if def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
+		local label = if def.id == "all" then "全部" else tostring(def.label or def.id)
+		local caption = label
+		if def.id ~= "all" and def.count and def.count > 0 then caption ..= " " .. tostring(def.count) end
 		table.insert(cat_nodes, ui.button(caption, {
 			key = "cat-" .. tostring(def.id),
 			role = if cur_cat == def.id then "fl.nav.source.option.current" else "fl.nav.source.option",
@@ -147,23 +148,15 @@ function queue.nav(model: any, facts: any, compact: boolean?): any
 	local categories = category_tabs(model, facts)
 	local toggle = source_toggle(model)
 	local options = source_options(model, facts)
-	if compact then
-		local bar: { any } = {}
-		if shelves then table.insert(bar, shelves) end
-		table.insert(bar, toggle)
-		local children: { any } = {
-			ui.node("row", { key = "bar", role = "fl.nav.row", gap = "sm", align = "center", wrap = true }, bar),
-		}
-		if categories then table.insert(children, categories) end
-		if options then table.insert(children, options) end
-		return ui.node("col", { key = "nav", role = "fl.nav.compact", gap = "xs" }, children)
-	end
-	local children: { any } = {}
-	if shelves then table.insert(children, shelves) end
+	local top_bar: { any } = {}
+	if shelves then table.insert(top_bar, shelves) end
+	table.insert(top_bar, toggle)
+	local children: { any } = {
+		ui.node("row", { key = "bar", role = "fl.nav.row", justify = "between", gap = "xs", align = "center", wrap = true }, top_bar),
+	}
 	if categories then table.insert(children, categories) end
-	table.insert(children, toggle)
 	if options then table.insert(children, options) end
-	return ui.node("col", { key = "nav", role = "fl.nav", gap = "xs" }, children)
+	return ui.node("col", { key = "nav", role = if compact then "fl.nav.compact" else "fl.nav", gap = "xs" }, children)
 end
 
 -- One row: title with an optional 有新进展 badge, the current progress summary
@@ -186,23 +179,18 @@ local function row(model: any, topic: any, selected: boolean): any
 	if name then add(name) elseif chats > 1 then add(tostring(chats) .. " 群") end
 	if current and current.at ~= "" then
 		local short = time.format(current.at)
-		add("有据变化 " .. (if short ~= "" then short else current.at))
-	else
-		add("暂无有据变化")
+		add(if short ~= "" then short else current.at)
+	elseif not coverage.all_stopped and views.history_scope(model.cfg.settings.chat_scope) and coverage.covered_until then
+		add("采集至 " .. (views.coverage_time(coverage.covered_until) or coverage.covered_until))
 	end
 	if coverage.all_stopped then
 		add("来源已退出")
-	elseif not views.history_scope(model.cfg.settings.chat_scope) then
-		add("仅检索命中", "muted")
-	elseif coverage.covered_until then
-		add("采集至 " .. (views.coverage_time(coverage.covered_until) or coverage.covered_until))
-	else
-		add("采集水位未知")
+	elseif coverage.has_gaps then
+		add("有缺口", "warning")
 	end
-	if coverage.has_gaps and not coverage.all_stopped then add("有缺口", "warning") end
 	local backlog = 0
 	for _, source in coverage.pending_by_source do backlog += source.count end
-	if backlog > 0 then add("积压 " .. tostring(backlog) .. " 条", "accent") end
+	if backlog > 0 then add("积压 " .. tostring(backlog), "accent") end
 	if coverage.undecided_count > 0 then add("未判定 " .. tostring(coverage.undecided_count), "warning") end
 	if topic.observation_stopped then
 		add("停止观测")
@@ -210,7 +198,7 @@ local function row(model: any, topic: any, selected: boolean): any
 		add("已沉寂")
 	end
 	if topic.shelved == "until_progress" then
-		add("有进展时恢复")
+		add("有进展恢复")
 	elseif topic.shelved == "always" then
 		add("手动恢复")
 	end
@@ -218,7 +206,7 @@ local function row(model: any, topic: any, selected: boolean): any
 	local cat_label = views.category_label(topic.category)
 	if cat_label then
 		local tone = CATEGORY_TONE[tostring(topic.category)] or "muted"
-		table.insert(title_row, line({ t("[" .. cat_label .. "]", tone) }, { key = "cat", role = "fl.queue.new" }))
+		table.insert(title_row, line({ t(cat_label, tone) }, { key = "cat", role = "fl.queue.cat" }))
 	end
 	table.insert(title_row, ui.button(title(topic), {
 		key = "title", role = "fl.queue.title", variant = "quiet", size = "sm",

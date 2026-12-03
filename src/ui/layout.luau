@@ -66,9 +66,7 @@ local function source_row(source: any): any
 	return line(parts, { key = source.chat_id, role = "fl.health.source" })
 end
 
--- Always-visible pipeline health. A successful chat never vouches for another
--- chat, and a successful cluster round never hides pending backlog.
-local function health(model: any, h: any, compact: boolean): any
+local function health_inline(model: any, h: any): any
 	local whitelist = model.cfg.settings.chat_whitelist
 	local summary: { any } = {
 		ui.button("来源 " .. views.scope_label(h.scope, whitelist), {
@@ -78,12 +76,16 @@ local function health(model: any, h: any, compact: boolean): any
 			actions = { click = "toggle-health" },
 		}),
 	}
-	local parts = {
-		t("待判定 " .. tostring(h.pending_count) .. " · ", "muted"),
-		t("连续失败 " .. tostring(h.fail_streak) .. " 轮 · ", if h.fail_streak > 0 then "warning strong" else "muted"),
-		t("未判定 " .. tostring(h.undecided_count) .. " · ", if h.undecided_count > 0 then "warning" else "muted"),
-		t(if h.last_cluster_at then "最近成功归集 " .. clock(h.last_cluster_at) else "尚未成功归集", "muted"),
+	local parts: { any } = {
+		t("待判定 " .. tostring(h.pending_count), if h.pending_count > 0 then "accent" else "muted"),
 	}
+	if h.fail_streak > 0 then
+		table.insert(parts, t(" · 连续失败 " .. tostring(h.fail_streak) .. " 轮", "warning strong"))
+	end
+	if h.undecided_count > 0 then
+		table.insert(parts, t(" · 未判定 " .. tostring(h.undecided_count), "warning strong"))
+	end
+	table.insert(parts, t(if h.last_cluster_at then " · 归集 " .. clock(h.last_cluster_at) else " · 尚未归集", "muted"))
 	if h.partial_failure then table.insert(parts, t(" · 部分完成", "warning strong")) end
 	if h.auth_paused then
 		table.insert(parts, t(" · 认证失败，已暂停归集", "warning strong"))
@@ -92,25 +94,33 @@ local function health(model: any, h: any, compact: boolean): any
 	end
 	table.insert(summary, line(parts))
 	if h.auth_paused then
-		table.insert(summary, ui.button("已修复凭证，恢复归集", { key = "resume", actions = { click = "clear-auth-pause" } }))
+		table.insert(summary, ui.button("已修复凭证，恢复归集", { key = "resume", size = "sm", actions = { click = "clear-auth-pause" } }))
 	end
-	local lines: { any } = {
-		ui.node("row", { key = "summary", role = "fl.health", gap = "sm", align = "center", wrap = true }, summary),
-	}
-	if model.health_open == true then
-		local rows: { any } = {}
-		for _, source in h.sources do table.insert(rows, source_row(source)) end
-		if #rows == 0 then
-			local scope_label = views.scope_label(h.scope, model.cfg.settings.chat_whitelist)
-			local note = if scope_label == "尚未选择观测群"
-				then "尚未选择观测群；当前只使用账号身份，不读取群消息。"
-				elseif h.scope == "mentions_only" then "按个人提及检索，不扫描群历史。"
-				elseif h.scope == "strong_signals" then "按 @我 / 私聊 / 星标检索。"
-				else "本轮尚未采集任何来源。"
-			table.insert(rows, line({ t(note, "muted") }, { role = "fl.health.empty" }))
-		end
-		table.insert(lines, ui.node("col", { key = "sources", role = "fl.health.sources", gap = "xs" }, rows))
+	return ui.node("row", { key = "summary", role = "fl.health", gap = "sm", align = "center", wrap = true }, summary)
+end
+
+local function health_sources(model: any, h: any): any?
+	if model.health_open ~= true then return nil end
+	local rows: { any } = {}
+	for _, source in h.sources do table.insert(rows, source_row(source)) end
+	if #rows == 0 then
+		local scope_label = views.scope_label(h.scope, model.cfg.settings.chat_whitelist)
+		local note = if scope_label == "尚未选择观测群"
+			then "尚未选择观测群；当前只使用账号身份，不读取群消息。"
+			elseif h.scope == "mentions_only" then "按个人提及检索，不扫描群历史。"
+			elseif h.scope == "strong_signals" then "按 @我 / 私聊 / 星标检索。"
+			else "本轮尚未采集任何来源。"
+		table.insert(rows, line({ t(note, "muted") }, { role = "fl.health.empty" }))
 	end
+	return ui.node("col", { key = "sources", role = "fl.health.sources", gap = "xs" }, rows)
+end
+
+-- Always-visible pipeline health. A successful chat never vouches for another
+-- chat, and a successful cluster round never hides pending backlog.
+local function health(model: any, h: any, _compact: boolean): any
+	local lines: { any } = { health_inline(model, h) }
+	local drawer = health_sources(model, h)
+	if drawer then table.insert(lines, drawer) end
 	return ui.node("col", { key = "health", role = "fl.health.strip", gap = "none" }, lines)
 end
 
@@ -221,18 +231,30 @@ end
 -- puts navigation on a single toolbar row underneath: `nav` is
 -- queue.nav(model, facts, true), whose source options appear only when open.
 function layout.header(model: any, facts: any, compact: boolean, nav: any?): any
+	local show_health = not compact and model.page ~= "settings"
+	local h = if show_health then views.pipeline_health(model) else nil
+	local bar_left: { any } = { heading(model, facts) }
+	if h then table.insert(bar_left, health_inline(model, h)) end
 	local lines: { any } = {
 		ui.node("row", {
 			key = "bar", role = if compact then "fl.bar.compact" else "fl.bar",
 			justify = "between", gap = "sm", align = "center", wrap = not compact,
-		}, { heading(model, facts), actions(model, compact) }),
+		}, {
+			ui.node("row", { key = "left", role = "fl.bar.left", gap = "md", align = "center", wrap = true }, bar_left),
+			actions(model, compact),
+		}),
 	}
 	if nav then
 		table.insert(lines, ui.node("row", {
 			key = "tools", role = "fl.toolbar", gap = "sm", align = "center", wrap = true,
 		}, {nav}))
 	end
-	if not compact and model.page ~= "settings" then table.insert(lines, health(model, views.pipeline_health(model), false)) end
+	if h then
+		local drawer = health_sources(model, h)
+		if drawer then
+			table.insert(lines, ui.node("col", { key = "health", role = "fl.health.strip", gap = "none" }, { drawer }))
+		end
+	end
 	notices(model, lines)
 	return ui.node("col", { key = "head", gap = "none" }, lines)
 end
