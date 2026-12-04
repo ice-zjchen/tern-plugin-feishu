@@ -1,47 +1,10 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_retention:readonly_1",
-        "action": "create",
-        "temp_id": "retention",
-        "title": "STORE-118 影子租户存储清理",
-        "category": "delivery",
-        "entities": [
-          "STORE-118"
-        ],
-        "progress": {
-          "summary": "影子租户启用了新的 7 天清理策略。",
-          "evidence": [
-            {
-              "chat_id": "oc_retention",
-              "message_id": "readonly_1"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "884e460a2d6694c627ec6349e36c227c9f8d4537650d535789cc9823625a9c8d",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_retention:readonly_1\",\"action\":\"create\",\"temp_id\":\"retention\",\"title\":\"STORE-118 影子租户存储清理\",\"category\":\"delivery\",\"entities\":[\"STORE-118\"],\"progress\":{\"summary\":\"影子租户启用了新的 7 天清理策略。\",\"evidence\":[{\"chat_id\":\"oc_retention\",\"message_id\":\"readonly_1\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_retention:readonly_1",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "STORE-118 现网已回滚到 30 天清理策略。",
-          "evidence": [
-            {
-              "chat_id": "oc_retention",
-              "message_id": "readonly_2"
-            },
-            {
-              "chat_id": "oc_retention",
-              "message_id": "readonly_3"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "35eab9ac4d70c497d53f8edd7b0eaf463e588893b06823f3a7fe4343b138b426",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_retention:readonly_1\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"STORE-118 现网已回滚到 30 天清理策略。\",\"evidence\":[{\"chat_id\":\"oc_retention\",\"message_id\":\"readonly_2\"},{\"chat_id\":\"oc_retention\",\"message_id\":\"readonly_3\"}]}}]}"
   }
 ]

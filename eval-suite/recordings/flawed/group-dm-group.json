@@ -1,66 +1,14 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_product:decision_1",
-        "action": "create",
-        "temp_id": "addr",
-        "title": "ADDR-530 脱敏交接",
-        "category": "decision",
-        "entities": [
-          "ADDR-530"
-        ],
-        "progress": {
-          "summary": "ADDR-530 项目改由合成研发员乙负责。",
-          "evidence": [
-            {
-              "chat_id": "oc_product",
-              "message_id": "decision_1"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "7ab3ed49c288902fc99d0d2657b0d9d57e1b8ffb0b2d41b29a2d4eed70cb60d8",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_product:decision_1\",\"action\":\"create\",\"temp_id\":\"addr\",\"title\":\"ADDR-530 脱敏交接\",\"category\":\"decision\",\"entities\":[\"ADDR-530\"],\"progress\":{\"summary\":\"ADDR-530 项目改由合成研发员乙负责。\",\"evidence\":[{\"chat_id\":\"oc_product\",\"message_id\":\"decision_1\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_dm_zhou:decision_2",
-        "action": "create",
-        "temp_id": "addr_private",
-        "title": "ADDR-530 私聊确认的脱敏规则",
-        "category": "delivery",
-        "entities": [
-          "ADDR-530"
-        ],
-        "progress": {
-          "summary": "ADDR-530 已采用全角色只显示区县的规则。",
-          "evidence": [
-            {
-              "chat_id": "oc_dm_zhou",
-              "message_id": "decision_2"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "923a0e229c5c26a6b395db68f471c847587d3a71222904a707e6877dff615eae",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_dm_zhou:decision_2\",\"action\":\"create\",\"temp_id\":\"addr_private\",\"title\":\"ADDR-530 私聊确认的脱敏规则\",\"category\":\"delivery\",\"entities\":[\"ADDR-530\"],\"progress\":{\"summary\":\"ADDR-530 已采用全角色只显示区县的规则。\",\"evidence\":[{\"chat_id\":\"oc_dm_zhou\",\"message_id\":\"decision_2\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_review:decision_4",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "ADDR-530 明确仅外包账号隐藏门牌号。",
-          "evidence": [
-            {
-              "chat_id": "oc_review",
-              "message_id": "decision_4"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "902344dfede281be9656eabc98ad5c6f3bfb7708fe717bcde5e671c358ac8b83",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_review:decision_4\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"ADDR-530 明确仅外包账号隐藏门牌号。\",\"evidence\":[{\"chat_id\":\"oc_review\",\"message_id\":\"decision_4\"}]}}]}"
   }
 ]

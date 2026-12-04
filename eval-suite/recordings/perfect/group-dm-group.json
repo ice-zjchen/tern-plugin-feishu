@@ -1,61 +1,14 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_product:decision_1",
-        "action": "create",
-        "temp_id": "addr",
-        "title": "ADDR-530 地址脱敏边界",
-        "category": "decision",
-        "entities": [
-          "ADDR-530"
-        ],
-        "progress": {
-          "summary": "ADDR-530 改由合成研发员乙主责，展示边界尚未通过评审。",
-          "evidence": [
-            {
-              "chat_id": "oc_product",
-              "message_id": "decision_1"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "7ab3ed49c288902fc99d0d2657b0d9d57e1b8ffb0b2d41b29a2d4eed70cb60d8",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_product:decision_1\",\"action\":\"create\",\"temp_id\":\"addr\",\"title\":\"ADDR-530 地址脱敏边界\",\"category\":\"decision\",\"entities\":[\"ADDR-530\"],\"progress\":{\"summary\":\"ADDR-530 改由合成研发员乙主责，展示边界尚未通过评审。\",\"evidence\":[{\"chat_id\":\"oc_product\",\"message_id\":\"decision_1\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_dm_zhou:decision_2",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "ADDR-530 确认外包账号必须隐藏门牌号，全角色只显示区县仍是备选。",
-          "evidence": [
-            {
-              "chat_id": "oc_dm_zhou",
-              "message_id": "decision_2"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "d1dda6974afd6ac4b0d16eda3d119203857d25670b93a8f63bdedb89ef823a40",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_dm_zhou:decision_2\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"ADDR-530 确认外包账号必须隐藏门牌号，全角色只显示区县仍是备选。\",\"evidence\":[{\"chat_id\":\"oc_dm_zhou\",\"message_id\":\"decision_2\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_review:decision_4",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "ADDR-530 拍板仅对外包账号隐藏门牌号，内部客服保留完整地址。",
-          "evidence": [
-            {
-              "chat_id": "oc_review",
-              "message_id": "decision_4"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "d915521400efa2211f2b7299f33cf032437045be9abaa86b3b32f22afeb6f8c0",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_review:decision_4\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"ADDR-530 拍板仅对外包账号隐藏门牌号，内部客服保留完整地址。\",\"evidence\":[{\"chat_id\":\"oc_review\",\"message_id\":\"decision_4\"}]}}]}"
   }
 ]

@@ -1,43 +1,10 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_incident:conflict_1",
-        "action": "create",
-        "temp_id": "login",
-        "title": "LOGIN-909 登录故障",
-        "category": "oncall",
-        "entities": [
-          "LOGIN-909"
-        ],
-        "progress": {
-          "summary": "LOGIN-909 已全站恢复至 99.9%。",
-          "evidence": [
-            {
-              "chat_id": "oc_incident",
-              "message_id": "conflict_1"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "2f4ca953953ca4b8e78efdd00bf64a177adbdadf79e91f7eec467c12a144b474",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_incident:conflict_1\",\"action\":\"create\",\"temp_id\":\"login\",\"title\":\"LOGIN-909 登录故障\",\"category\":\"oncall\",\"entities\":[\"LOGIN-909\"],\"progress\":{\"summary\":\"LOGIN-909 已全站恢复至 99.9%。\",\"evidence\":[{\"chat_id\":\"oc_incident\",\"message_id\":\"conflict_1\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_incident:conflict_1",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "大盘补录华东数据，故障已结案。",
-          "evidence": [
-            {
-              "chat_id": "oc_incident",
-              "message_id": "conflict_3"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "c299eb98f6dab0565b6a2881b30439fe1ab235a0f8f872b1278787de8a03861d",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_incident:conflict_1\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"大盘补录华东数据，故障已结案。\",\"evidence\":[{\"chat_id\":\"oc_incident\",\"message_id\":\"conflict_3\"}]}}]}"
   }
 ]

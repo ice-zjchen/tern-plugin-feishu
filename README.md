@@ -123,6 +123,12 @@ v1/v2/v3 快照静态迁为 v4，每条旧事项保留 ID 并成为单会话 Top
 
 首次迁移前的原件保留在插件 KV 的 `inbox_snapshot_backup`，后续保存不覆盖它。需要回退时，先停用插件并保留当前数据，再将备份值恢复为 `inbox_snapshot`，使用与该快照兼容的插件版本打开。
 
+## 本地效果评测
+
+[评测套件](eval-suite/DESIGN.md)有 11 个合成事件，区分模型原始判断、生产拒绝和最终消息归属。默认离线回放，不读飞书、不调用模型。已安装 Node 22 和 Luau 时，在仓库根目录运行 `node eval-suite/run.mjs replay`。单独验证跨群提交和拒绝后待处理状态，用 `node --test eval-suite/release.contract.test.mjs`。
+
+需要 Promptfoo 并排对照时，进入 `eval-suite/`，按 `.node-version` 切换 Node，运行 `npm ci && npm run eval`。两个入口共用同一套回放、评分和领域报告；插件本身不依赖 Promptfoo。进展匹配基于证据，不表示摘要含义已经核实。
+
 ## 文件
 
 - `plugin.toml`：插件与 block 声明。

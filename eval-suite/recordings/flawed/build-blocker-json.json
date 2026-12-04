@@ -1,3 +1,6 @@
 [
-  "{\"routes\":[{\"cluster_id\":\"oc_build:build_1\",\"action\":\"create\",\"temp_id\":\"package\",\"title\":\"签名租约问题\",\"category\":\"issue\",\"progress\":"
+  {
+    "promptSha256": "310bfa309254e5a36d68b5de0bdeac3fe0c011e0f795ca1bb0753846a683dbdf",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_build:build_1\",\"action\":\"create\",\"temp_id\":\"package\",\"title\":\"签名租约问题\",\"category\":\"issue\",\"progress\":"
+  }
 ]

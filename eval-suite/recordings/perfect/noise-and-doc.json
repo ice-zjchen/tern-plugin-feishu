@@ -1,51 +1,6 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_research:intel_1",
-        "action": "create",
-        "temp_id": "cape",
-        "title": "竞品海岬离线引用对照",
-        "category": "intel",
-        "entities": [
-          "docA9B8C7D6E5"
-        ],
-        "progress": {
-          "summary": "竞品海岬公开版支持文档内引用，实测尚不支持跨文档引用。",
-          "evidence": [
-            {
-              "chat_id": "oc_research",
-              "message_id": "intel_1"
-            }
-          ]
-        }
-      },
-      {
-        "cluster_id": "oc_research:intel_2",
-        "action": "attach",
-        "temp_id": "cape",
-        "progress": "unchanged"
-      },
-      {
-        "cluster_id": "oc_research:intel_3",
-        "action": "noise",
-        "progress": "unchanged"
-      },
-      {
-        "cluster_id": "oc_research:intel_4",
-        "action": "noise",
-        "progress": "unchanged"
-      },
-      {
-        "cluster_id": "oc_research:intel_5",
-        "action": "noise",
-        "progress": "unchanged"
-      },
-      {
-        "cluster_id": "oc_research:intel_6",
-        "action": "noise",
-        "progress": "unchanged"
-      }
-    ]
+    "promptSha256": "1f677ac8a3a4ccf305712b49aa958c4873a75620d4135b6cc23eefc21605db65",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_research:intel_1\",\"action\":\"create\",\"temp_id\":\"cape\",\"title\":\"竞品海岬离线引用对照\",\"category\":\"intel\",\"entities\":[\"docA9B8C7D6E5\"],\"progress\":{\"summary\":\"竞品海岬公开版支持文档内引用，实测尚不支持跨文档引用。\",\"evidence\":[{\"chat_id\":\"oc_research\",\"message_id\":\"intel_1\"}]}},{\"cluster_id\":\"oc_research:intel_2\",\"action\":\"attach\",\"temp_id\":\"cape\",\"progress\":\"unchanged\"},{\"cluster_id\":\"oc_research:intel_3\",\"action\":\"noise\",\"progress\":\"unchanged\"},{\"cluster_id\":\"oc_research:intel_4\",\"action\":\"noise\",\"progress\":\"unchanged\"},{\"cluster_id\":\"oc_research:intel_5\",\"action\":\"noise\",\"progress\":\"unchanged\"},{\"cluster_id\":\"oc_research:intel_6\",\"action\":\"noise\",\"progress\":\"unchanged\"}]}"
   }
 ]

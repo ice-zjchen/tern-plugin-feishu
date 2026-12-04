@@ -7,7 +7,7 @@ const load = async path => JSON.parse(await readFile(new URL(path, import.meta.u
 
 test('the next prompt sees committed predictions, not labels; rejected readonly citation cannot update the topic', async () => {
   const fixture = await load('./cases/readonly-thread.json');
-  const replies = await load('./recordings/flawed/readonly-thread.json');
+  const replies = (await load('./recordings/flawed/readonly-thread.json')).map(entry => JSON.parse(entry.text));
   fixture.gold.topics.retention.milestones[0].summary = '仅供评分的隐藏文字';
   replies[0].routes[0].title = '仅由模型给出的状态标记';
   const trace = await runCase(fixture, ({ system, prompt }, i) => {

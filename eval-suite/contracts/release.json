@@ -1,0 +1,45 @@
+{
+  "id": "release",
+  "description": "跨群接续发布进展：同批拒绝未呈现引文且独立确认仍入题。",
+  "batches": [
+    { "messages": [
+      {"chat_id":"oc_release_eng","chat_name":"研发协作群","chat_type":"group","message_id":"om_rel_start","create_time":"2026-12-01 08:45:00","sender":{"id":"ou_release_dev","name":"林工","sender_type":"user"},"content":"REL-204 的修复代码已合入发布分支，灰度暂未恢复，等值班同学复跑全量压测。"}
+    ] },
+    { "messages": [
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_ops","create_time":"2026-12-01 09:01:00","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"},"content":"延续研发群的 REL-204：这个线程集中同步压测复跑和灰度状态。"},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_hidden","root_id":"om_rel_ops","create_time":"2026-12-01 09:02:00","content":"我在值班台，后面直接在这里回复。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_03","root_id":"om_rel_ops","create_time":"2026-12-01 09:03:00","content":"收到，等这边同步。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_04","root_id":"om_rel_ops","create_time":"2026-12-01 09:04:00","content":"还是按原来的口径看延迟吗？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_05","root_id":"om_rel_ops","create_time":"2026-12-01 09:05:00","content":"有没有看板入口？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_06","root_id":"om_rel_ops","create_time":"2026-12-01 09:06:00","content":"我也在等复跑结果。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_07","root_id":"om_rel_ops","create_time":"2026-12-01 09:07:00","content":"先不要把预估数字发出去。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_08","root_id":"om_rel_ops","create_time":"2026-12-01 09:08:00","content":"看延迟曲线时记得选对环境。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_09","root_id":"om_rel_ops","create_time":"2026-12-01 09:09:00","content":"有报错的话贴到这个线程就行。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_10","root_id":"om_rel_ops","create_time":"2026-12-01 09:10:00","content":"大概还要多久？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_11","root_id":"om_rel_ops","create_time":"2026-12-01 09:11:00","content":"不着急，等正式结论。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_12","root_id":"om_rel_ops","create_time":"2026-12-01 09:12:00","content":"好，我不另外开线程了。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_13","root_id":"om_rel_ops","create_time":"2026-12-01 09:13:00","content":"可以顺带确认下看的是复跑而不是上一轮吗？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_14","root_id":"om_rel_ops","create_time":"2026-12-01 09:14:00","content":"结论出来记得注明灰度比例。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_15","root_id":"om_rel_ops","create_time":"2026-12-01 09:15:00","content":"我先旁听，有需要再叫我。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_16","root_id":"om_rel_ops","create_time":"2026-12-01 09:16:00","content":"我看同一条，有结果再转给研发。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_17","root_id":"om_rel_ops","create_time":"2026-12-01 09:17:00","content":"当前截图不能当验收结论吧？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_18","root_id":"om_rel_ops","create_time":"2026-12-01 09:18:00","content":"对，还是以最终通知为准。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_19","root_id":"om_rel_ops","create_time":"2026-12-01 09:19:00","content":"操作后多关注一下错误率。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_20","root_id":"om_rel_ops","create_time":"2026-12-01 09:20:00","content":"讨论都留这儿，方便值班接手。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_21","root_id":"om_rel_ops","create_time":"2026-12-01 09:21:00","content":"还需要看旧日志吗？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_22","root_id":"om_rel_ops","create_time":"2026-12-01 09:22:00","content":"我先等复跑的正式反馈。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_23","root_id":"om_rel_ops","create_time":"2026-12-01 09:23:00","content":"收到，不根据截图推断。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_24","root_id":"om_rel_ops","create_time":"2026-12-01 09:24:00","content":"相关异常也请在此处反馈。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_25","root_id":"om_rel_ops","create_time":"2026-12-01 09:25:00","content":"有更新请提醒一下研发群。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_26","root_id":"om_rel_ops","create_time":"2026-12-01 09:26:00","content":"先别对外说已经发布。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_27","root_id":"om_rel_ops","create_time":"2026-12-01 09:27:00","content":"压测、灰度和全量记得分开说。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_28","root_id":"om_rel_ops","create_time":"2026-12-01 09:28:00","content":"有需要我可以帮忙看曲线。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_29","root_id":"om_rel_ops","create_time":"2026-12-01 09:29:00","content":"结论稍后也在这里发吗？","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_30","root_id":"om_rel_ops","create_time":"2026-12-01 09:30:00","content":"好，我等值班同学的下一条。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_31","root_id":"om_rel_ops","create_time":"2026-12-01 09:31:00","content":"值班同学方便时同步一下。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_32","root_id":"om_rel_ops","create_time":"2026-12-01 09:32:00","content":"等最终数字出来再更新。","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"}},
+      {"chat_id":"oc_release_ops","chat_name":"运维协作群","chat_type":"group","message_id":"om_rel_result","root_id":"om_rel_ops","create_time":"2026-12-01 09:33:00","sender":{"id":"ou_release_ops","name":"沈工","sender_type":"user"},"content":"REL-204 全量压测复跑通过；值班已恢复 5% 灰度，目前没有全量发布。"},
+      {"chat_id":"oc_release_eng","chat_name":"研发协作群","chat_type":"group","message_id":"om_rel_ack","create_time":"2026-12-01 09:34:00","sender":{"id":"ou_release_dev","name":"林工","sender_type":"user"},"content":"收到运维群的 REL-204 通知，后续进度继续在那边看。"}
+    ] }
+  ]
+}

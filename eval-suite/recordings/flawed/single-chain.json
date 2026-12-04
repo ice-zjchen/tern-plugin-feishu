@@ -1,39 +1,6 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_engineering:chain_1",
-        "action": "create",
-        "temp_id": "queue",
-        "title": "QUEUE-312 发布情况",
-        "category": "issue",
-        "entities": [
-          "QUEUE-312"
-        ],
-        "progress": {
-          "summary": "QUEUE-312 复测通过并已上线。",
-          "evidence": [
-            {
-              "chat_id": "oc_engineering",
-              "message_id": "chain_3"
-            }
-          ]
-        }
-      },
-      {
-        "cluster_id": "oc_engineering:chain_4",
-        "action": "attach",
-        "temp_id": "queue",
-        "progress": {
-          "summary": "QUEUE-312 恢复发布窗口。",
-          "evidence": [
-            {
-              "chat_id": "oc_engineering",
-              "message_id": "chain_4"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "67bdb4691bc5cbd4e40f58b5822d9b28a2ba7b914c2bd4d51fe282189d8443f8",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_engineering:chain_1\",\"action\":\"create\",\"temp_id\":\"queue\",\"title\":\"QUEUE-312 发布情况\",\"category\":\"issue\",\"entities\":[\"QUEUE-312\"],\"progress\":{\"summary\":\"QUEUE-312 复测通过并已上线。\",\"evidence\":[{\"chat_id\":\"oc_engineering\",\"message_id\":\"chain_3\"}]}},{\"cluster_id\":\"oc_engineering:chain_4\",\"action\":\"attach\",\"temp_id\":\"queue\",\"progress\":{\"summary\":\"QUEUE-312 恢复发布窗口。\",\"evidence\":[{\"chat_id\":\"oc_engineering\",\"message_id\":\"chain_4\"}]}}]}"
   }
 ]

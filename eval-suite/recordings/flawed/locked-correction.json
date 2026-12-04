@@ -1,11 +1,6 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_feedback:correct_1",
-        "action": "noise",
-        "progress": "unchanged"
-      }
-    ]
+    "promptSha256": "8466052d2945d298fa24447dafdb2628bb879122185188c125f7f9f6fc1f8cb4",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_feedback:correct_1\",\"action\":\"noise\",\"progress\":\"unchanged\"}]}"
   }
 ]

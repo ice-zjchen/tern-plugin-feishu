@@ -4,7 +4,7 @@
 
 ## 运行
 
-只需 PATH 中的 Node.js 22 和 `luau`，不需要 npm 安装、Tern 或飞书账号。从仓库根目录运行：
+原生入口只需 PATH 中的 Node.js 22 和 `luau`，不需要 npm 安装、Tern 或飞书账号。从仓库根目录运行：
 
 ```sh
 node --test eval-suite/*.test.mjs
@@ -17,12 +17,28 @@ node eval-suite/run.mjs compare eval-suite/.local/replay-perfect/report.json eva
 
 需要评估**提示词对模型输出的影响**时，才显式执行 `node eval-suite/run.mjs live --model <模型名> [--case <用例名>]`。先用 `live --help` 查看参数（不调用模型）。每次 live 输出唯一的 `.local/live-编号/`，含模型名、数据和模板指纹、每批原文、请求指纹、成本和耗时；即使后续调用失败也保留此前已录结果。用 `replay --recording live-编号` 重放，单例录制须加相同 `--case`。每批实录请求指纹必须一致；不要用旧回答冒充新提示词下的模型回答。修改提示词前后各做一次 live，比较两次 `report.json` 即可。**只用本仓库合成消息；不向用例或录制中粘贴真实飞书内容。**
 
+### Promptfoo：用同一把尺并排比较
+
+```sh
+cd eval-suite
+fnm use --install-if-missing  # 或自行准备兼容 Node；版本见 .node-version / package.json
+npm ci
+npm run eval
+npm run eval -- --case test-to-release --recording perfect --recording flawed
+# 仅显式 opt-in 才调用真实模型（可能计费）：
+# npm run eval:live -- --model 模型名 --case test-to-release
+```
+
+`npm run eval` 默认只跑 `perfect`。每列是一组录制，每行是完整事件；只在事件之间并发，一个事件内按到达顺序提交。`flawed` 不会因为是反例而被算通过。Promptfoo 命令在质量断言失败时退出 100，运行错误退出 1；原生 `replay` 则用于产出报告和比较。两种入口使用 `experiment.mjs` 调度同一回放与 `scoreCase`，写相同的 `report.{md,json}`，可以交叉 `compare`。Promptfoo 的 JSON/CSV 另存于 `.local/promptfoo/`，不启用遥测、分享或持久化看板；命中指标均是结构/证据匹配，不做摘要语义裁判。
+
+**提交契约与质量成绩分开。** `node --test eval-suite/release.contract.test.mjs`（从仓库根目录）走同一 `runCase`，比较同一请求的两份响应。正例检查跨群续接，反例检查同簇但未呈现的引用被拒、运维单元仍 pending，且独立的研发确认已入题并记为 `unchanged`。两者都可通过契约测试，但反例不是一次成功提交。这个契约不进 11 个事件的质量分母。
+
 ## 边界与实现
 
 | 层 | 输入 → 输出 | 谁负责 |
 | --- | --- | --- |
 | 时间线 | 同批抵达的一组消息 → 回复链、候选卡、冻结批次 | `chunker.clusters`、`cluster.next`。不以金标构造簇或候选。 |
-| 观测 | 批次 → system/user 提示词 → 原始路由 | 分支 `d2b6e88` 上没有 `topicizer_input.request`；入口在 `services/topicizer.run`，复用该入口、`topicizer_input.build/parse`、生产模板解析及 `prompts/cluster.md`。`prompts/system.md` 的机器人主块不是本阶段系统提示词。 |
+| 观测 | 批次 → system/user 提示词 → 原始路由 | 复用 `services/topicizer.run`、`topicizer_input.build/parse`、生产模板解析及 `prompts/cluster.md`。`prompts/system.md` 的机器人主块不是本阶段系统提示词。 |
 | 提交 | 可解析路由 → 接受/拒绝 → 下一批可见的模型状态 | `cluster.apply_partial`、`topic`。后续批次看到的是**预测**产生的议题、分类与进展，不是标准答案。 |
 | 评测 | 实际调度单元、原始引用、最终状态 × 独立金标 → 原始计数、分数和差值 | Node 内建库；`score.mjs` 与模型调用解耦，不让模型给自己打分。 |
 
@@ -35,7 +51,7 @@ live 使用临时 cwd、独立 `TERN_CONFIG_DIR` 和生产 `stage.environment/co
 
 ## 数据与标注
 
-`cases/<id>.json` 与 `recordings/{perfect,flawed}/<id>.json` 分离；换模型只换返回值。录制是按调度顺序排列的数组：每项是原始回答字符串或等价的 `{ "routes": [...] }` 对象；无效 JSON 必须用字符串保存，不能预处理成合法路由。实录使用含 `text`、`promptSha256`、`cost`、`latencyMs` 的对象。所有运行产物归入 gitignored 的 `.local/`。
+`cases/<id>.json` 与 `recordings/{perfect,flawed}/<id>.json` 分离；换模型只换返回值。每份录制按批次存储，内置和实录均须携带 `promptSha256` 和原始 `text`（无效 JSON 仍保留为文本）。实录另含 `cost`、`latencyMs`。缺记录、批次数或请求指纹不符时回放报错，不会尝试在线补跑。提示词或前序状态改变时应审阅新请求后重新录制，不能只替换哈希。所有运行产物归入 gitignored 的 `.local/`。
 
 | 用例字段 | 含义与约束 |
 | --- | --- |

@@ -1,0 +1,10 @@
+[
+  {
+    "promptSha256": "29d6ab5bbb6a56a567c64913f97753d107fcccbe7e080790fbb783a95e012888",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_release_eng:om_rel_start\",\"action\":\"create\",\"temp_id\":\"new_1\",\"title\":\"REL-204 修复验证与灰度恢复\",\"category\":\"delivery\",\"entities\":[\"REL-204\"],\"progress\":{\"summary\":\"REL-204 修复已合入，尚未恢复灰度。\",\"evidence\":[{\"chat_id\":\"oc_release_eng\",\"message_id\":\"om_rel_start\"}]}}]}"
+  },
+  {
+    "promptSha256": "5f92b1f048cb89acef2af7fa7d6452bb5e2eb1e56b4cf2ba600693ec9972b8d8",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_release_ops:om_rel_ops\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"REL-204 全量压测通过，已恢复 5% 灰度，尚未全量发布。\",\"evidence\":[{\"chat_id\":\"oc_release_ops\",\"message_id\":\"om_rel_hidden\"}]}},{\"cluster_id\":\"oc_release_eng:om_rel_ack\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":\"unchanged\"}]}"
+  }
+]

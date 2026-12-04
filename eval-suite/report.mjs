@@ -5,7 +5,7 @@ const row = cells => `| ${cells.join(' | ')} |`;
 const header = labels => [row(labels), row(labels.map(() => '---'))];
 
 export function summaryTable(r) {
-  const lines = header(['用例', '动作准确率', '聚类 F1', '进展 P', '进展 R', '分类准确率', '议题数差', '通过']);
+  const lines = header(['用例', '动作准确率', '聚类 F1', '进展证据匹配 P', '进展证据匹配 R', '分类准确率', '议题数差', '通过']);
   function line(id, m, status) {
     return row([id, ...[m.actionAccuracy, m.pairF1, m.milestonePrecision, m.milestoneRecall,
       m.categoryAccuracy, m.topicCountDelta].map(number), status]);
@@ -17,6 +17,7 @@ export function summaryTable(r) {
 
 export function markdown(r) {
   const lines = [`# Topicizer 效果评测：${r.name}`, '', `模式：${r.mode}；数据指纹：\`${r.datasetSha256}\``, '',
+    '进展按同一议题内的证据匹配计分；摘要含义是否忠实需另行人工核对。', '',
     summaryTable(r), '', '## 汇总指标', '', ...header(['指标', '值'])];
   for (const [key, v] of Object.entries(comparable(r))) lines.push(row([key, number(v)]));
   for (const [name, matrix] of Object.entries(r.aggregate.confusion)) {

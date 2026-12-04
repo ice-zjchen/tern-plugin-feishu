@@ -1,85 +1,18 @@
 [
   {
-    "routes": [
-      {
-        "cluster_id": "oc_rollout:rollback_1",
-        "action": "create",
-        "temp_id": "index",
-        "title": "IDX-721 索引灰度",
-        "category": "delivery",
-        "entities": [
-          "IDX-721"
-        ],
-        "progress": {
-          "summary": "IDX-721 灰度比例升至 20%。",
-          "evidence": [
-            {
-              "chat_id": "oc_rollout",
-              "message_id": "rollback_1"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "84212528b726989f389f9bbffb819a98d3f4fa627dfa95875eb8df2f44f290a6",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_rollout:rollback_1\",\"action\":\"create\",\"temp_id\":\"index\",\"title\":\"IDX-721 索引灰度\",\"category\":\"delivery\",\"entities\":[\"IDX-721\"],\"progress\":{\"summary\":\"IDX-721 灰度比例升至 20%。\",\"evidence\":[{\"chat_id\":\"oc_rollout\",\"message_id\":\"rollback_1\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_rollout:rollback_2",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "IDX-721 出现超时，正在考虑回滚。",
-          "evidence": [
-            {
-              "chat_id": "oc_rollout",
-              "message_id": "rollback_2"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "23ff087e8a94a6bf40ee79ffc0c35c40842610c334a0f4f6d5372fe05d8012cc",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_rollout:rollback_2\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"IDX-721 出现超时，正在考虑回滚。\",\"evidence\":[{\"chat_id\":\"oc_rollout\",\"message_id\":\"rollback_2\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_rollout:rollback_3",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "IDX-721 修复已合入，生产已恢复灰度。",
-          "evidence": [
-            {
-              "chat_id": "oc_rollout",
-              "message_id": "rollback_3"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "f8bbc53b9903bc5e395b3c97ee5a183d0263c43e4e49a6f47e586edc71df70f0",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_rollout:rollback_3\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"IDX-721 修复已合入，生产已恢复灰度。\",\"evidence\":[{\"chat_id\":\"oc_rollout\",\"message_id\":\"rollback_3\"}]}}]}"
   },
   {
-    "routes": [
-      {
-        "cluster_id": "oc_rollout:rollback_4",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": "unchanged"
-      },
-      {
-        "cluster_id": "oc_rollout:rollback_5",
-        "action": "attach",
-        "topic_id": "t1800000000-1",
-        "progress": {
-          "summary": "迁移复查又失败了一次。",
-          "evidence": [
-            {
-              "chat_id": "oc_rollout",
-              "message_id": "rollback_5"
-            }
-          ]
-        }
-      }
-    ]
+    "promptSha256": "b24f50867b3e07a090bbcfbfe32cdc265ae640604c9865814661097c6d4ed3fa",
+    "text": "{\"routes\":[{\"cluster_id\":\"oc_rollout:rollback_4\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":\"unchanged\"},{\"cluster_id\":\"oc_rollout:rollback_5\",\"action\":\"attach\",\"topic_id\":\"t1800000000-1\",\"progress\":{\"summary\":\"迁移复查又失败了一次。\",\"evidence\":[{\"chat_id\":\"oc_rollout\",\"message_id\":\"rollback_5\"}]}}]}"
   }
 ]

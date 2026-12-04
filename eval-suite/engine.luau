@@ -163,16 +163,35 @@ local function project_topics(model)
 	for _, t in model.topics do
 		assert(not seen[t.id], "Duplicate permanent topic id: " .. t.id)
 		seen[t.id] = true
-		local ids, progress = array(), array()
+		local ids, progress, checked = array(), array(), array()
 		for _, bucket in topic.bucket_list(t) do
 			for _, id in bucket.message_ids do table.insert(ids, id) end
 		end
 		for _, entry in t.progress or {} do
 			table.insert(progress, { summary = entry.summary, evidence = entry.evidence })
 		end
-		table.insert(rows, { id = t.id, title = t.title, category = t.category, ids = ids, progress = progress })
+		for _, entry in t.checked or {} do table.insert(checked, entry.id) end
+		table.insert(rows, { id = t.id, title = t.title, category = t.category, ids = ids, progress = progress, checked = checked })
 	end
 	return rows
+end
+
+local function project_pending(model)
+	local rows = array()
+	for id, unit in model.pending_clusters do
+		local ids = array()
+		for _, message in unit.messages do table.insert(ids, message.id) end
+		table.insert(rows, { cluster_id = id, ids = ids })
+	end
+	table.sort(rows, function(a, b) return a.cluster_id < b.cluster_id end)
+	return rows
+end
+
+local function project_noise(model)
+	local ids = array()
+	for id in model.noise_receipts do table.insert(ids, id) end
+	table.sort(ids)
+	return ids
 end
 
 function engine.apply(state, batch, units, text, last)
@@ -181,6 +200,7 @@ function engine.apply(state, batch, units, text, last)
 	local routes, parse_error = input.parse(payload)
 	local trace = {
 		units = units,
+		presentedMode = batch.presented_mode,
 		routes = if type(payload) == "table" and tern.json.is_array(payload.routes) then payload.routes else array(),
 		failed = array(),
 		parseError = parse_error,
@@ -190,6 +210,7 @@ function engine.apply(state, batch, units, text, last)
 		result = cluster.apply_partial(model, batch, routes, { new_topic = topic.new, cfg = model.cfg, now = batch.now })
 		for _, id in result.committed or {} do committed[id] = true end
 	end
+	trace.committed = array(result and result.committed or {})
 	for _, unit in units do
 		local id = unit.cluster_id
 		if not committed[id] then
@@ -202,11 +223,14 @@ function engine.apply(state, batch, units, text, last)
 			end
 		end
 	end
-	-- A scheduled evaluation has no isolation retries. Keep the outcome above,
-	-- but clear this dispatch's pending queue and retry markers before the next.
+	-- Observe the commit before the eval scheduler clears this dispatch's
+	-- queue and retry markers. Each labeled answer gets exactly one attempt.
+	trace.pending = project_pending(model)
+	trace.topics = project_topics(model)
+	trace.noiseIds = project_noise(model)
 	model.pending_clusters = {}
 	model.unit_failures = nil
-	return { turn = trace, topics = if last then project_topics(model) else nil, state = if last then nil else state }
+	return { turn = trace, topics = if last then trace.topics else nil, state = if last then nil else state }
 end
 
 return engine

@@ -1,0 +1,12 @@
+{
+  "name": "feishu-workbench-eval",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^22.22.2 || ^24.15.0 || >=26" },
+  "scripts": {
+    "eval": "node promptfoo.mjs replay",
+    "eval:live": "node promptfoo.mjs live",
+    "test": "node --test *.test.mjs"
+  },
+  "devDependencies": { "promptfoo": "0.127.0" }
+}
