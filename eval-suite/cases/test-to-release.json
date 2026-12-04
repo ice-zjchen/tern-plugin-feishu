@@ -1,0 +1,92 @@
+{
+  "id": "test-to-release",
+  "description": "同一个发布单从验证群到发布群，再到异群消息复述；换组不是新议题，准出也不是上线完成。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_quality",
+          "chat_type": "group",
+          "chat_name": "品质验证群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:05:00",
+          "message_id": "release_1",
+          "content": "MAP-842 是北区地图缓存班车。测试侧已跑完回归，签字放行，允许从 5% 灰度开始。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_release",
+          "chat_type": "group",
+          "chat_name": "周三班车发布群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:12:00",
+          "message_id": "release_2",
+          "content": "MAP-842 已在北区完成 5% 灰度，观察 30 分钟没有新增错误；其余流量先不动。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_watch",
+          "chat_type": "group",
+          "chat_name": "版本观察群",
+          "sender": {
+            "id": "sim-observer-a",
+            "name": "合成观察员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:21:00",
+          "message_id": "release_3",
+          "content": "转述发布群的话：MAP-842 北区目前还是 5%，没有放大，也没有新的监控结论。"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "release_1": "map",
+      "release_2": "map",
+      "release_3": "map"
+    },
+    "topics": {
+      "map": {
+        "category": "delivery",
+        "milestones": [
+          {
+            "summary": "MAP-842 回归通过并签字放行，可开始北区 5% 灰度。",
+            "evidence": [
+              "release_1"
+            ]
+          },
+          {
+            "summary": "MAP-842 完成北区 5% 灰度，观察 30 分钟无新增错误，暂不放量。",
+            "evidence": [
+              "release_2"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "release_1",
+        "forbid": "已全量"
+      },
+      {
+        "message_id": "release_3"
+      }
+    ]
+  }
+}

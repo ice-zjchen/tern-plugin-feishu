@@ -1,0 +1,104 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_team:parallel_1",
+        "action": "create",
+        "temp_id": "songtao",
+        "title": "「松涛」班车进展",
+        "category": "delivery",
+        "entities": [
+          "DATA-614"
+        ],
+        "progress": {
+          "summary": "导出优化通过兼容评审。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_1"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_team:parallel_2",
+        "action": "attach",
+        "temp_id": "songtao",
+        "progress": {
+          "summary": "AUTH-615 权限错误阻断导出班车。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_2"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_team:parallel_3",
+        "action": "create",
+        "temp_id": "load",
+        "title": "DATA-614 导出压测准出",
+        "category": "delivery",
+        "entities": [
+          "DATA-614"
+        ],
+        "progress": {
+          "summary": "十万行导出压测已达标。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_3"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_team:parallel_4",
+        "action": "attach",
+        "temp_id": "songtao",
+        "progress": {
+          "summary": "已经定位角色缓存问题。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_4"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_ship:parallel_5",
+        "action": "attach",
+        "topic_id": "t1800000000-2",
+        "progress": {
+          "summary": "DATA-614 生产抽检成功。",
+          "evidence": [
+            {
+              "chat_id": "oc_ship",
+              "message_id": "parallel_5"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_internal_qa:parallel_6",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "AUTH-615 内部回归通过，修复已上线。",
+          "evidence": [
+            {
+              "chat_id": "oc_internal_qa",
+              "message_id": "parallel_6"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

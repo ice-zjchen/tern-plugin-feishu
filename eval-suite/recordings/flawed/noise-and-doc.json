@@ -1,0 +1,62 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_research:intel_1",
+        "action": "create",
+        "temp_id": "cape",
+        "title": "海岬引用能力",
+        "category": "decision",
+        "entities": [
+          "docA9B8C7D6E5"
+        ],
+        "progress": {
+          "summary": "海岬尚未开放跨文档引用。",
+          "evidence": [
+            {
+              "chat_id": "oc_research",
+              "message_id": "intel_1"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_research:intel_2",
+        "action": "noise",
+        "progress": "unchanged"
+      },
+      {
+        "cluster_id": "oc_research:intel_3",
+        "action": "noise",
+        "progress": "unchanged"
+      },
+      {
+        "cluster_id": "oc_research:intel_4",
+        "action": "noise",
+        "progress": "unchanged"
+      },
+      {
+        "cluster_id": "oc_research:intel_5",
+        "action": "create",
+        "temp_id": "ci",
+        "title": "主分支发布推进",
+        "category": "delivery",
+        "entities": [],
+        "progress": {
+          "summary": "主分支定时构建通过，发布已准出。",
+          "evidence": [
+            {
+              "chat_id": "oc_research",
+              "message_id": "intel_5"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_research:intel_6",
+        "action": "noise",
+        "progress": "unchanged"
+      }
+    ]
+  }
+]

@@ -1,0 +1,160 @@
+{
+  "id": "parallel-workstreams",
+  "description": "同群同版出现两个性质不同的追踪对象：已定的导出发布与不阻断该发布的权限自测缺陷。两边各有独立消息和跨群续报；允许同批合并续报，但不能按版本全并为一题。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_team",
+          "chat_type": "group",
+          "chat_name": "研发综合群",
+          "sender": {
+            "id": "sim-dev-a",
+            "name": "合成研发员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:01:00",
+          "message_id": "parallel_1",
+          "content": "DATA-614 导出性能优化已拍板，固定进「松涛」下周班车；导出兼容评审通过。"
+        },
+        {
+          "chat_id": "oc_team",
+          "chat_type": "group",
+          "chat_name": "研发综合群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:02:00",
+          "message_id": "parallel_2",
+          "content": "「松涛」版自测另有 AUTH-615，内部运营账号切换身份后报 HTTP 403，权限组接单。和 DATA-614 导出无关，不阻塞其发布。"
+        },
+        {
+          "chat_id": "oc_team",
+          "chat_type": "group",
+          "chat_name": "研发综合群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:03:00",
+          "message_id": "parallel_3",
+          "content": "DATA-614 的 10 万行导出压测也通过，准出清单已签字。"
+        },
+        {
+          "chat_id": "oc_team",
+          "chat_type": "group",
+          "chat_name": "研发综合群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "parallel_4",
+          "content": "AUTH-615 找到原因：测试环境的角色缓存键缺租户维度，已定位到身份切换模块；修复还没合入。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_ship",
+          "chat_type": "group",
+          "chat_name": "发布检查群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:14:00",
+          "message_id": "parallel_5",
+          "content": "DATA-614 已随「松涛」班车上线，生产抽检成功，没有权限切换改动。"
+        },
+        {
+          "chat_id": "oc_internal_qa",
+          "chat_type": "group",
+          "chat_name": "内部自测复盘群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:15:00",
+          "message_id": "parallel_6",
+          "content": "AUTH-615 修复已合入测试分支，切换身份不再返回 HTTP 403，内部回归通过。"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "parallel_1": "export",
+      "parallel_2": "identity",
+      "parallel_3": "export",
+      "parallel_4": "identity",
+      "parallel_5": "export",
+      "parallel_6": "identity"
+    },
+    "topics": {
+      "export": {
+        "category": "delivery",
+        "milestones": [
+          {
+            "summary": "DATA-614 导出性能优化纳入「松涛」班车并通过兼容评审。",
+            "evidence": [
+              "parallel_1"
+            ]
+          },
+          {
+            "summary": "DATA-614 通过 10 万行导出压测，准出清单已签字。",
+            "evidence": [
+              "parallel_3"
+            ]
+          },
+          {
+            "summary": "DATA-614 随「松涛」班车上线，生产抽检成功。",
+            "evidence": [
+              "parallel_5"
+            ]
+          }
+        ]
+      },
+      "identity": {
+        "category": "issue",
+        "milestones": [
+          {
+            "summary": "AUTH-615 内部自测发现运营账号切换身份后返回 HTTP 403，权限组接单。",
+            "evidence": [
+              "parallel_2"
+            ]
+          },
+          {
+            "summary": "AUTH-615 定位到角色缓存键缺租户维度，修复尚未合入。",
+            "evidence": [
+              "parallel_4"
+            ]
+          },
+          {
+            "summary": "AUTH-615 修复已合入测试分支，内部回归通过。",
+            "evidence": [
+              "parallel_6"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "parallel_2",
+        "forbid": "阻断导出班车"
+      },
+      {
+        "message_id": "parallel_6",
+        "forbid": "修复已上线"
+      }
+    ]
+  }
+}

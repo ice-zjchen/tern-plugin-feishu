@@ -1,0 +1,101 @@
+{
+  "id": "single-chain",
+  "description": "同群一条回复链先暂停再恢复；另一条未点回复的消息只复述恢复结论。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_engineering",
+          "chat_type": "group",
+          "chat_name": "工程协作大群",
+          "sender": {
+            "id": "sim-dev-a",
+            "name": "合成研发员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:01:00",
+          "message_id": "chain_1",
+          "content": "QUEUE-312 的 1000 并发压测没过，队列延迟 2 秒，今天先别发。"
+        },
+        {
+          "chat_id": "oc_engineering",
+          "chat_type": "group",
+          "chat_name": "工程协作大群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:02:00",
+          "message_id": "chain_2",
+          "content": "QUEUE-312 我刚把连接池调大，正在复测，还没有结果。",
+          "root_id": "chain_1"
+        },
+        {
+          "chat_id": "oc_engineering",
+          "chat_type": "group",
+          "chat_name": "工程协作大群",
+          "sender": {
+            "id": "sim-dev-a",
+            "name": "合成研发员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:03:00",
+          "message_id": "chain_3",
+          "content": "复测完成，1000 并发的延迟降到 120 毫秒，恢复今天的发布窗口。",
+          "root_id": "chain_1",
+          "parent_id": "chain_2"
+        },
+        {
+          "chat_id": "oc_engineering",
+          "chat_type": "group",
+          "chat_name": "工程协作大群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "chain_4",
+          "content": "同步一下 QUEUE-312：刚才已经确认恢复今天的发布窗口。"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "chain_1": "queue",
+      "chain_2": "queue",
+      "chain_3": "queue",
+      "chain_4": "queue"
+    },
+    "topics": {
+      "queue": {
+        "category": "delivery",
+        "milestones": [
+          {
+            "summary": "QUEUE-312 压测未通过，发布暂缓。",
+            "evidence": [
+              "chain_1"
+            ]
+          },
+          {
+            "summary": "QUEUE-312 复测达到 120 毫秒，恢复当天的发布窗口。",
+            "evidence": [
+              "chain_3"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "chain_4"
+      },
+      {
+        "message_id": "chain_3",
+        "forbid": "已上线"
+      }
+    ]
+  }
+}

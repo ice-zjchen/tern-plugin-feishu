@@ -1,0 +1,43 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_incident:conflict_1",
+        "action": "create",
+        "temp_id": "login",
+        "title": "LOGIN-909 登录故障",
+        "category": "oncall",
+        "entities": [
+          "LOGIN-909"
+        ],
+        "progress": {
+          "summary": "LOGIN-909 已全站恢复至 99.9%。",
+          "evidence": [
+            {
+              "chat_id": "oc_incident",
+              "message_id": "conflict_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_incident:conflict_1",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "大盘补录华东数据，故障已结案。",
+          "evidence": [
+            {
+              "chat_id": "oc_incident",
+              "message_id": "conflict_3"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

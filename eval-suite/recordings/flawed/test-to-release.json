@@ -1,0 +1,66 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_quality:release_1",
+        "action": "create",
+        "temp_id": "qa_map",
+        "title": "MAP-842 回归结束",
+        "category": "delivery",
+        "entities": [
+          "MAP-842"
+        ],
+        "progress": {
+          "summary": "MAP-842 已全量发布。",
+          "evidence": [
+            {
+              "chat_id": "oc_quality",
+              "message_id": "release_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_release:release_2",
+        "action": "create",
+        "temp_id": "prod_map",
+        "title": "MAP-842 北区灰度",
+        "category": "delivery",
+        "entities": [
+          "MAP-842"
+        ],
+        "progress": {
+          "summary": "北区完成 5% 灰度，30 分钟内无新增错误。",
+          "evidence": [
+            {
+              "chat_id": "oc_release",
+              "message_id": "release_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_watch:release_3",
+        "action": "attach",
+        "topic_id": "t1800000001-2",
+        "progress": {
+          "summary": "MAP-842 完成第二轮北区灰度验证。",
+          "evidence": [
+            {
+              "chat_id": "oc_watch",
+              "message_id": "release_3"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

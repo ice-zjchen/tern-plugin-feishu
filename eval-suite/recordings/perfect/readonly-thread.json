@@ -1,0 +1,43 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_retention:readonly_1",
+        "action": "create",
+        "temp_id": "retention",
+        "title": "STORE-118 对象存储清理策略灰度",
+        "category": "delivery",
+        "entities": [
+          "STORE-118"
+        ],
+        "progress": {
+          "summary": "STORE-118 的 7 天清理策略已在影子租户启用。",
+          "evidence": [
+            {
+              "chat_id": "oc_retention",
+              "message_id": "readonly_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_retention:readonly_1",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "STORE-118 影子租户已切回 30 天清理策略，新策略暂停，现网未改。",
+          "evidence": [
+            {
+              "chat_id": "oc_retention",
+              "message_id": "readonly_3"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

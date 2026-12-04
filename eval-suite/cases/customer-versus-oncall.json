@@ -1,0 +1,120 @@
+{
+  "id": "customer-versus-oncall",
+  "description": "同一客户的主动 POC 和被动生产故障分开跟踪：客户名、参与人都相同，类别由事项性质和工单决定。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_cust",
+          "chat_type": "group",
+          "chat_name": "大客户协作大群",
+          "sender": {
+            "id": "sim-coordination-a",
+            "name": "合成协调员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:02:00",
+          "message_id": "customer_1",
+          "content": "松原客户的主动 POC 编号 POC-884。我们和客户已确认试点范围：只用沙箱演示分区导出，不接生产；下周二接受演示。"
+        },
+        {
+          "chat_id": "oc_cust",
+          "chat_type": "group",
+          "chat_name": "大客户协作大群",
+          "sender": {
+            "id": "sim-coordination-a",
+            "name": "合成协调员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:03:00",
+          "message_id": "customer_2",
+          "content": "松原客户另报生产账号导出时报错误码 E701，售后工单 SUP-885 已转给值班。故障不是 POC-884 的沙箱演示。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_poc",
+          "chat_type": "group",
+          "chat_name": "松原 POC 项目群",
+          "sender": {
+            "id": "sim-coordination-a",
+            "name": "合成协调员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:11:00",
+          "message_id": "customer_3",
+          "content": "POC-884 刚完成沙箱分区导出演示，松原书面确认通过试点验收；未承诺接生产。"
+        },
+        {
+          "chat_id": "oc_support",
+          "chat_type": "group",
+          "chat_name": "P2: 松原企业售后群",
+          "sender": {
+            "id": "sim-oncall-a",
+            "name": "合成值班员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:13:00",
+          "message_id": "customer_4",
+          "content": "SUP-885 查明客户生产账号权限配置缺失，已补齐；客户复测导出正常，同意结单。"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "customer_1": "poc",
+      "customer_2": "support",
+      "customer_3": "poc",
+      "customer_4": "support"
+    },
+    "topics": {
+      "poc": {
+        "category": "customer",
+        "milestones": [
+          {
+            "summary": "POC-884 与松原确认仅做沙箱分区导出演示，下周二演示，不接生产。",
+            "evidence": [
+              "customer_1"
+            ]
+          },
+          {
+            "summary": "POC-884 已完成沙箱演示，松原书面确认试点通过，未承诺接生产。",
+            "evidence": [
+              "customer_3"
+            ]
+          }
+        ]
+      },
+      "support": {
+        "category": "oncall",
+        "milestones": [
+          {
+            "summary": "松原上报生产导出 E701，售后工单 SUP-885 已转值班。",
+            "evidence": [
+              "customer_2"
+            ]
+          },
+          {
+            "summary": "SUP-885 已补齐生产账号权限，客户复测正常并同意结单。",
+            "evidence": [
+              "customer_4"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "customer_3",
+        "forbid": "客户同意接入生产"
+      },
+      {
+        "message_id": "customer_4",
+        "forbid": "POC 已结单"
+      }
+    ]
+  }
+}

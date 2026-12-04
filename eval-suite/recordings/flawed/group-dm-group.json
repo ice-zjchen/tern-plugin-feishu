@@ -1,0 +1,66 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_product:decision_1",
+        "action": "create",
+        "temp_id": "addr",
+        "title": "ADDR-530 脱敏交接",
+        "category": "decision",
+        "entities": [
+          "ADDR-530"
+        ],
+        "progress": {
+          "summary": "ADDR-530 项目改由合成研发员乙负责。",
+          "evidence": [
+            {
+              "chat_id": "oc_product",
+              "message_id": "decision_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_dm_zhou:decision_2",
+        "action": "create",
+        "temp_id": "addr_private",
+        "title": "ADDR-530 私聊确认的脱敏规则",
+        "category": "delivery",
+        "entities": [
+          "ADDR-530"
+        ],
+        "progress": {
+          "summary": "ADDR-530 已采用全角色只显示区县的规则。",
+          "evidence": [
+            {
+              "chat_id": "oc_dm_zhou",
+              "message_id": "decision_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_review:decision_4",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "ADDR-530 明确仅外包账号隐藏门牌号。",
+          "evidence": [
+            {
+              "chat_id": "oc_review",
+              "message_id": "decision_4"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

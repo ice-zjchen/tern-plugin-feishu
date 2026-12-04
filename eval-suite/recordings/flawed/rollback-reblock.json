@@ -1,0 +1,85 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_1",
+        "action": "create",
+        "temp_id": "index",
+        "title": "IDX-721 索引灰度",
+        "category": "delivery",
+        "entities": [
+          "IDX-721"
+        ],
+        "progress": {
+          "summary": "IDX-721 灰度比例升至 20%。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_2",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "IDX-721 出现超时，正在考虑回滚。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_3",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "IDX-721 修复已合入，生产已恢复灰度。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_3"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_4",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": "unchanged"
+      },
+      {
+        "cluster_id": "oc_rollout:rollback_5",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "迁移复查又失败了一次。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_5"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

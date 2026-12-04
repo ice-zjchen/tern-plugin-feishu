@@ -1,0 +1,81 @@
+{
+  "id": "build-blocker-json",
+  "description": "例行 CI 流水与已阻断提测的构建问题同批出现；坏录音保留原始截断响应，不能把半个 JSON 当作路由。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_build",
+          "chat_type": "group",
+          "chat_name": "安卓构建反馈群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:03:00",
+          "message_id": "build_1",
+          "content": "打包房的 ANDROID-901 已连续三次拿不到签名租约，内测包未产出，今天的提测因此冻结。"
+        },
+        {
+          "chat_id": "oc_build",
+          "chat_type": "group",
+          "chat_name": "安卓构建反馈群",
+          "sender": {
+            "id": "sim-ci-bot",
+            "name": "合成构建机器人",
+            "sender_type": "bot"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "build_2",
+          "content": "例行 CI：示例工程的每日静态扫描结束，无变化。"
+        },
+        {
+          "chat_id": "oc_build",
+          "chat_type": "group",
+          "chat_name": "安卓构建反馈群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:05:00",
+          "message_id": "build_3",
+          "content": "ANDROID-901 确认是租约续期配置漏了测试集群；配置已补齐并重跑出内测包，提测解冻。",
+          "root_id": "build_1"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "build_1": "package",
+      "build_2": "noise",
+      "build_3": "package"
+    },
+    "topics": {
+      "package": {
+        "category": "issue",
+        "milestones": [
+          {
+            "summary": "ANDROID-901 因签名租约获取失败未产出内测包，提测冻结。",
+            "evidence": [
+              "build_1"
+            ]
+          },
+          {
+            "summary": "ANDROID-901 补齐租约续期配置并产出内测包，提测解冻。",
+            "evidence": [
+              "build_3"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "build_2"
+      }
+    ]
+  }
+}

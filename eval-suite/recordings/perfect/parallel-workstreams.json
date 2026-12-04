@@ -1,0 +1,105 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_team:parallel_1",
+        "action": "create",
+        "temp_id": "export",
+        "title": "DATA-614 导出性能优化发布",
+        "category": "delivery",
+        "entities": [
+          "DATA-614"
+        ],
+        "progress": {
+          "summary": "DATA-614 导出性能优化纳入「松涛」班车并通过兼容评审。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_1"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_team:parallel_2",
+        "action": "create",
+        "temp_id": "identity",
+        "title": "AUTH-615 内部身份切换失败",
+        "category": "issue",
+        "entities": [
+          "AUTH-615",
+          "http403"
+        ],
+        "progress": {
+          "summary": "AUTH-615 内部自测发现运营账号切换身份后返回 HTTP 403，权限组接单。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_2"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_team:parallel_3",
+        "action": "attach",
+        "temp_id": "export",
+        "progress": {
+          "summary": "DATA-614 通过 10 万行导出压测，准出清单已签字。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_3"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_team:parallel_4",
+        "action": "attach",
+        "temp_id": "identity",
+        "progress": {
+          "summary": "AUTH-615 定位到角色缓存键缺租户维度，修复尚未合入。",
+          "evidence": [
+            {
+              "chat_id": "oc_team",
+              "message_id": "parallel_4"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_ship:parallel_5",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "DATA-614 随「松涛」班车上线，生产抽检成功。",
+          "evidence": [
+            {
+              "chat_id": "oc_ship",
+              "message_id": "parallel_5"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_internal_qa:parallel_6",
+        "action": "attach",
+        "topic_id": "t1800000000-2",
+        "progress": {
+          "summary": "AUTH-615 修复已合入测试分支，内部回归通过。",
+          "evidence": [
+            {
+              "chat_id": "oc_internal_qa",
+              "message_id": "parallel_6"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

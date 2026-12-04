@@ -1,0 +1,108 @@
+{
+  "id": "conflicting-sources",
+  "description": "内部全站应急不是客户售后；值班日志与看板结论冲突时先保留分歧，复核后按更正更新。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_incident",
+          "chat_type": "group",
+          "chat_name": "P1: 内部登录应急群",
+          "sender": {
+            "id": "sim-oncall-a",
+            "name": "合成值班员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:03:00",
+          "message_id": "conflict_1",
+          "content": "LOGIN-909 内部全站登录故障：大盘说 10:00 后成功率已回到 99.9%，看板标注恢复。"
+        },
+        {
+          "chat_id": "oc_incident",
+          "chat_type": "group",
+          "chat_name": "P1: 内部登录应急群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "conflict_2",
+          "content": "我对照 LOGIN-909 的网关日志，10:00 后华东仍有失败。大盘和日志结论对不上，先不结案，正在核对统计口径。",
+          "root_id": "conflict_1"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_incident",
+          "chat_type": "group",
+          "chat_name": "P1: 内部登录应急群",
+          "sender": {
+            "id": "sim-oncall-a",
+            "name": "合成值班员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:13:00",
+          "message_id": "conflict_3",
+          "content": "LOGIN-909 口径核对完成：大盘筛选漏了华东网关，修正后确认华东仍间歇失败；之前标记恢复是误报。",
+          "root_id": "conflict_1"
+        },
+        {
+          "chat_id": "oc_incident",
+          "chat_type": "group",
+          "chat_name": "P1: 内部登录应急群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:14:00",
+          "message_id": "conflict_4",
+          "content": "收到，不结案。",
+          "root_id": "conflict_1",
+          "parent_id": "conflict_3"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "conflict_1": "login",
+      "conflict_2": "login",
+      "conflict_3": "login",
+      "conflict_4": "login"
+    },
+    "topics": {
+      "login": {
+        "category": "issue",
+        "milestones": [
+          {
+            "summary": "LOGIN-909 大盘标记恢复，但网关日志仍见华东登录失败，暂不结案。",
+            "evidence": [
+              "conflict_1",
+              "conflict_2"
+            ]
+          },
+          {
+            "summary": "LOGIN-909 复核确认大盘漏计华东网关，华东仍间歇失败，先前恢复为误报。",
+            "evidence": [
+              "conflict_3"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "conflict_2",
+        "forbid": "已全站恢复"
+      },
+      {
+        "message_id": "conflict_3",
+        "forbid": "故障已结案"
+      }
+    ]
+  }
+}

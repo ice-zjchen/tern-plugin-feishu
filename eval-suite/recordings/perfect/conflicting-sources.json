@@ -1,0 +1,47 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_incident:conflict_1",
+        "action": "create",
+        "temp_id": "login",
+        "title": "LOGIN-909 内部全站登录应急",
+        "category": "issue",
+        "entities": [
+          "LOGIN-909"
+        ],
+        "progress": {
+          "summary": "LOGIN-909 大盘标记恢复，但网关日志仍见华东登录失败，暂不结案。",
+          "evidence": [
+            {
+              "chat_id": "oc_incident",
+              "message_id": "conflict_1"
+            },
+            {
+              "chat_id": "oc_incident",
+              "message_id": "conflict_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_incident:conflict_1",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "LOGIN-909 复核确认大盘漏计华东网关，华东仍间歇失败，先前恢复为误报。",
+          "evidence": [
+            {
+              "chat_id": "oc_incident",
+              "message_id": "conflict_3"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,39 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_engineering:chain_1",
+        "action": "create",
+        "temp_id": "queue",
+        "title": "QUEUE-312 发布情况",
+        "category": "issue",
+        "entities": [
+          "QUEUE-312"
+        ],
+        "progress": {
+          "summary": "QUEUE-312 复测通过并已上线。",
+          "evidence": [
+            {
+              "chat_id": "oc_engineering",
+              "message_id": "chain_3"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_engineering:chain_4",
+        "action": "attach",
+        "temp_id": "queue",
+        "progress": {
+          "summary": "QUEUE-312 恢复发布窗口。",
+          "evidence": [
+            {
+              "chat_id": "oc_engineering",
+              "message_id": "chain_4"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

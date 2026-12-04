@@ -1,0 +1,53 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_quality:release_1",
+        "action": "create",
+        "temp_id": "map",
+        "title": "MAP-842 北区地图缓存班车",
+        "category": "delivery",
+        "entities": [
+          "MAP-842"
+        ],
+        "progress": {
+          "summary": "MAP-842 回归通过并签字放行，可开始北区 5% 灰度。",
+          "evidence": [
+            {
+              "chat_id": "oc_quality",
+              "message_id": "release_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_release:release_2",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "MAP-842 完成北区 5% 灰度，观察 30 分钟无新增错误，暂不放量。",
+          "evidence": [
+            {
+              "chat_id": "oc_release",
+              "message_id": "release_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_watch:release_3",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": "unchanged"
+      }
+    ]
+  }
+]

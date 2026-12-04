@@ -1,0 +1,74 @@
+{
+  "id": "locked-correction",
+  "description": "人工纠正把截图补充消息锁回原内部缺陷；重评只评估新增阻塞，不允许判噪音或另建议题。",
+  "seeds": [
+    {
+      "key": "client",
+      "id": "seed-client-227",
+      "title": "CLIENT-227 内部大字模式保存按钮遮挡",
+      "category": "issue",
+      "messages": [
+        {
+          "chat_id": "oc_feedback",
+          "chat_type": "group",
+          "chat_name": "客户端 Bug 反馈群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "correct_1",
+          "content": "CLIENT-227 客户端自测发现大字模式可能遮住保存按钮，等 QA 确认是否稳定复现。"
+        }
+      ]
+    }
+  ],
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_feedback",
+          "chat_type": "group",
+          "chat_name": "客户端 Bug 反馈群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:18:00",
+          "message_id": "correct_2",
+          "content": "CLIENT-227 补充：QA 已在无障碍大字模式稳定复现保存按钮被遮挡，安卓提测因此暂停。",
+          "root_id": "correct_1"
+        }
+      ],
+      "locks": [
+        {
+          "cluster_id": "oc_feedback:correct_1",
+          "topic_id": "seed-client-227",
+          "correction_id": "corr-client-227"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "correct_1": "client",
+      "correct_2": "client"
+    },
+    "topics": {
+      "client": {
+        "category": "issue",
+        "milestones": [
+          {
+            "summary": "CLIENT-227 在无障碍大字模式稳定复现保存按钮遮挡，安卓提测暂停。",
+            "evidence": [
+              "correct_2"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": []
+  }
+}

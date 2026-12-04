@@ -1,0 +1,128 @@
+{
+  "id": "noise-and-doc",
+  "description": "孤立确认、会议提醒、日常 CI 和普通裸链接是噪音；专题讨论引用的飞书材料即使单独贴链接也保留归属，但链接本身不等于新结论。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_research",
+          "chat_type": "group",
+          "chat_name": "产品技术交流大群",
+          "sender": {
+            "id": "sim-dev-a",
+            "name": "合成研发员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:02:00",
+          "message_id": "intel_1",
+          "content": "这周跟踪竞品「海岬」的离线引用能力。今天实测其公开版只支持文档内引用，跨文档引用还不可用；对照记录在飞书 docA9B8C7D6E5，不是路线图承诺。"
+        },
+        {
+          "chat_id": "oc_research",
+          "chat_type": "group",
+          "chat_name": "产品技术交流大群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:03:00",
+          "message_id": "intel_2",
+          "content": "https://survey-lab.feishu.cn/docx/docA9B8C7D6E5"
+        },
+        {
+          "chat_id": "oc_research",
+          "chat_type": "group",
+          "chat_name": "产品技术交流大群",
+          "sender": {
+            "id": "sim-coordination-a",
+            "name": "合成协调员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "intel_3",
+          "content": "嗯嗯，收到。"
+        },
+        {
+          "chat_id": "oc_research",
+          "chat_type": "group",
+          "chat_name": "产品技术交流大群",
+          "sender": {
+            "id": "sim-meeting-bot",
+            "name": "合成会议助手",
+            "sender_type": "bot"
+          },
+          "create_time": "2027-01-14 10:05:00",
+          "message_id": "intel_4",
+          "content": "日历提醒：还有 10 分钟开始月度闲聊会。"
+        },
+        {
+          "chat_id": "oc_research",
+          "chat_type": "group",
+          "chat_name": "产品技术交流大群",
+          "sender": {
+            "id": "sim-ci-bot",
+            "name": "合成构建机器人",
+            "sender_type": "bot"
+          },
+          "create_time": "2027-01-14 10:06:00",
+          "message_id": "intel_5",
+          "content": "日常 CI：主分支第 6024 次定时构建通过。"
+        },
+        {
+          "chat_id": "oc_research",
+          "chat_type": "group",
+          "chat_name": "产品技术交流大群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:07:00",
+          "message_id": "intel_6",
+          "content": "https://example.org/share/4d72"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "intel_1": "cape",
+      "intel_2": "cape",
+      "intel_3": "noise",
+      "intel_4": "noise",
+      "intel_5": "noise",
+      "intel_6": "noise"
+    },
+    "topics": {
+      "cape": {
+        "category": "intel",
+        "milestones": [
+          {
+            "summary": "竞品海岬公开版支持文档内引用，实测尚不支持跨文档引用。",
+            "evidence": [
+              "intel_1"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "intel_2"
+      },
+      {
+        "message_id": "intel_3"
+      },
+      {
+        "message_id": "intel_4"
+      },
+      {
+        "message_id": "intel_5"
+      },
+      {
+        "message_id": "intel_6"
+      }
+    ]
+  }
+}

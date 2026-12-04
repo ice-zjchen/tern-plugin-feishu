@@ -1,0 +1,98 @@
+{
+  "id": "readonly-thread",
+  "description": "上一批已提交的同线程前缀只用来解读“先切回去”，第二批必须引用新消息，不能重报旧结论。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_retention",
+          "chat_type": "group",
+          "chat_name": "存储治理专项群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:05:00",
+          "message_id": "readonly_1",
+          "content": "STORE-118 已启用对象存储 7 天清理策略，先只在影子租户运行。"
+        },
+        {
+          "chat_id": "oc_retention",
+          "chat_type": "group",
+          "chat_name": "存储治理专项群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:06:00",
+          "message_id": "readonly_2",
+          "content": "切换前影子租户用的是 30 天默认清理策略，旧配置已留档。",
+          "root_id": "readonly_1"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_retention",
+          "chat_type": "group",
+          "chat_name": "存储治理专项群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:15:00",
+          "message_id": "readonly_3",
+          "content": "先切回去：影子租户刚切回原来的默认清理策略，新策略暂停，现网还没有改。",
+          "root_id": "readonly_1",
+          "parent_id": "readonly_2"
+        }
+      ],
+      "locks": [
+        {
+          "cluster_id": "oc_retention:readonly_1",
+          "topic_id": "t1800000000-1",
+          "readonly_ids": [
+            "readonly_1",
+            "readonly_2"
+          ]
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "readonly_1": "retention",
+      "readonly_2": "retention",
+      "readonly_3": "retention"
+    },
+    "topics": {
+      "retention": {
+        "category": "delivery",
+        "milestones": [
+          {
+            "summary": "STORE-118 的 7 天清理策略已在影子租户启用。",
+            "evidence": [
+              "readonly_1"
+            ]
+          },
+          {
+            "summary": "STORE-118 影子租户已切回 30 天清理策略，新策略暂停，现网未改。",
+            "evidence": [
+              "readonly_3"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "readonly_3",
+        "forbid": "现网已回滚"
+      }
+    ]
+  }
+}

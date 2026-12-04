@@ -1,0 +1,77 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_cust:customer_1",
+        "action": "create",
+        "temp_id": "poc",
+        "title": "POC-884 松原沙箱导出试点",
+        "category": "customer",
+        "entities": [
+          "POC-884"
+        ],
+        "progress": {
+          "summary": "POC-884 与松原确认仅做沙箱分区导出演示，下周二演示，不接生产。",
+          "evidence": [
+            {
+              "chat_id": "oc_cust",
+              "message_id": "customer_1"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_cust:customer_2",
+        "action": "create",
+        "temp_id": "support",
+        "title": "SUP-885 松原生产导出 E701",
+        "category": "oncall",
+        "entities": [
+          "SUP-885",
+          "E701"
+        ],
+        "progress": {
+          "summary": "松原上报生产导出 E701，售后工单 SUP-885 已转值班。",
+          "evidence": [
+            {
+              "chat_id": "oc_cust",
+              "message_id": "customer_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_poc:customer_3",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "POC-884 已完成沙箱演示，松原书面确认试点通过，未承诺接生产。",
+          "evidence": [
+            {
+              "chat_id": "oc_poc",
+              "message_id": "customer_3"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_support:customer_4",
+        "action": "attach",
+        "topic_id": "t1800000000-2",
+        "progress": {
+          "summary": "SUP-885 已补齐生产账号权限，客户复测正常并同意结单。",
+          "evidence": [
+            {
+              "chat_id": "oc_support",
+              "message_id": "customer_4"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

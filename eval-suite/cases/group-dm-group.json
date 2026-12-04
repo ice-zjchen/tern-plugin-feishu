@@ -1,0 +1,114 @@
+{
+  "id": "group-dm-group",
+  "description": "跨群和私聊跟进同一方案：换负责人属于决策，私聊提出备选方向不等于采纳。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_product",
+          "chat_type": "group",
+          "chat_name": "产研协作大群",
+          "sender": {
+            "id": "sim-coordination-a",
+            "name": "合成协调员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:06:00",
+          "message_id": "decision_1",
+          "content": "ADDR-530 地址脱敏方案评审：原定合成研发员甲主责，由于调组，现在明确改由合成研发员乙主责；展示边界还没有通过评审。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_dm_zhou",
+          "chat_type": "p2p",
+          "chat_name": "与合成研发员乙的私聊",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:14:00",
+          "message_id": "decision_2",
+          "content": "ADDR-530 我已接手。刚向隐私同事确认，后台必须对外包账号隐藏门牌号；把所有角色都改为只显示区县，是我提的备选，还没评审。"
+        },
+        {
+          "chat_id": "oc_dm_zhou",
+          "chat_type": "p2p",
+          "chat_name": "与合成研发员乙的私聊",
+          "sender": {
+            "id": "sim-dev-a",
+            "name": "合成研发员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:15:00",
+          "message_id": "decision_3",
+          "content": "好的，收到。",
+          "root_id": "decision_2"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_review",
+          "chat_type": "group",
+          "chat_name": "方案评审群",
+          "sender": {
+            "id": "sim-coordination-a",
+            "name": "合成协调员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:23:00",
+          "message_id": "decision_4",
+          "content": "ADDR-530 评审已拍板：仅外包账号隐藏门牌号，内部客服保留完整地址。备选的全角色只显示区县不采纳。"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "decision_1": "address",
+      "decision_2": "address",
+      "decision_3": "address",
+      "decision_4": "address"
+    },
+    "topics": {
+      "address": {
+        "category": "decision",
+        "milestones": [
+          {
+            "summary": "ADDR-530 改由合成研发员乙主责，展示边界尚未通过评审。",
+            "evidence": [
+              "decision_1"
+            ]
+          },
+          {
+            "summary": "ADDR-530 确认外包账号必须隐藏门牌号，全角色只显示区县仍是备选。",
+            "evidence": [
+              "decision_2"
+            ]
+          },
+          {
+            "summary": "ADDR-530 拍板仅对外包账号隐藏门牌号，内部客服保留完整地址。",
+            "evidence": [
+              "decision_4"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "decision_2",
+        "forbid": "已采用全角色"
+      },
+      {
+        "message_id": "decision_4",
+        "forbid": "开始灰度"
+      }
+    ]
+  }
+}

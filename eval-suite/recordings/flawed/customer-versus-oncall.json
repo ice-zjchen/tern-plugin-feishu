@@ -1,0 +1,77 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_cust:customer_1",
+        "action": "create",
+        "temp_id": "poc",
+        "title": "POC-884 客户演示准备",
+        "category": "delivery",
+        "entities": [
+          "POC-884"
+        ],
+        "progress": {
+          "summary": "松原 POC-884 确认下周二演示。",
+          "evidence": [
+            {
+              "chat_id": "oc_cust",
+              "message_id": "customer_1"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_cust:customer_2",
+        "action": "create",
+        "temp_id": "support",
+        "title": "SUP-885 导出权限异常",
+        "category": "issue",
+        "entities": [
+          "SUP-885",
+          "E701"
+        ],
+        "progress": {
+          "summary": "松原导出 E701 已转交排查。",
+          "evidence": [
+            {
+              "chat_id": "oc_cust",
+              "message_id": "customer_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_poc:customer_3",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "松原试点验收通过，客户同意接入生产。",
+          "evidence": [
+            {
+              "chat_id": "oc_poc",
+              "message_id": "customer_3"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_support:customer_4",
+        "action": "attach",
+        "topic_id": "t1800000000-2",
+        "progress": {
+          "summary": "客户复测导出正常，SUP-885 同意结单。",
+          "evidence": [
+            {
+              "chat_id": "oc_support",
+              "message_id": "customer_4"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

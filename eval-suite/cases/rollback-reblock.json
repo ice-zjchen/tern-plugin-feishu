@@ -1,0 +1,136 @@
+{
+  "id": "rollback-reblock",
+  "description": "同一发布先放量、后回滚再阻塞。修复合入、回滚完成与恢复灰度是不同状态。",
+  "batches": [
+    {
+      "messages": [
+        {
+          "chat_id": "oc_rollout",
+          "chat_type": "group",
+          "chat_name": "索引升级专项群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:04:00",
+          "message_id": "rollback_1",
+          "content": "IDX-721 新版索引已从 5% 放到 20%，线上检索延迟正常。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_rollout",
+          "chat_type": "group",
+          "chat_name": "索引升级专项群",
+          "sender": {
+            "id": "sim-release-a",
+            "name": "合成发布员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:09:00",
+          "message_id": "rollback_2",
+          "content": "IDX-721 20% 灰度开始大量超时，我刚把新版流量回滚到 0%，放量暂停。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_rollout",
+          "chat_type": "group",
+          "chat_name": "索引升级专项群",
+          "sender": {
+            "id": "sim-dev-b",
+            "name": "合成研发员乙",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:16:00",
+          "message_id": "rollback_3",
+          "content": "IDX-721 超时修复已合入，测试库重建通过，准备复跑放量门禁；目前没有重新打开生产灰度。"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "chat_id": "oc_rollout",
+          "chat_type": "group",
+          "chat_name": "索引升级专项群",
+          "sender": {
+            "id": "sim-qa-a",
+            "name": "合成测试员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:24:00",
+          "message_id": "rollback_4",
+          "content": "IDX-721 复跑时发现老索引迁移会丢字段，生产放量重新卡住，继续保持 0%。"
+        },
+        {
+          "chat_id": "oc_rollout",
+          "chat_type": "group",
+          "chat_name": "索引升级专项群",
+          "sender": {
+            "id": "sim-observer-a",
+            "name": "合成观察员甲",
+            "sender_type": "user"
+          },
+          "create_time": "2027-01-14 10:25:00",
+          "message_id": "rollback_5",
+          "content": "再同步一次，上面说的迁移门禁没过，还是不要碰生产流量。"
+        }
+      ]
+    }
+  ],
+  "gold": {
+    "assignments": {
+      "rollback_1": "index",
+      "rollback_2": "index",
+      "rollback_3": "index",
+      "rollback_4": "index",
+      "rollback_5": "index"
+    },
+    "topics": {
+      "index": {
+        "category": "delivery",
+        "milestones": [
+          {
+            "summary": "IDX-721 新版索引从 5% 放量至 20%，检索延迟正常。",
+            "evidence": [
+              "rollback_1"
+            ]
+          },
+          {
+            "summary": "IDX-721 在 20% 灰度出现大量超时，已回滚至 0% 并暂停放量。",
+            "evidence": [
+              "rollback_2"
+            ]
+          },
+          {
+            "summary": "IDX-721 超时修复已合入且测试库重建通过，生产灰度尚未恢复。",
+            "evidence": [
+              "rollback_3"
+            ]
+          },
+          {
+            "summary": "IDX-721 迁移复跑发现丢字段，生产放量重新受阻并维持 0%。",
+            "evidence": [
+              "rollback_4"
+            ]
+          }
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "message_id": "rollback_3",
+        "forbid": "已恢复灰度"
+      },
+      {
+        "message_id": "rollback_5"
+      }
+    ]
+  }
+}

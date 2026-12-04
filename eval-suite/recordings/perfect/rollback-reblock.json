@@ -1,0 +1,85 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_1",
+        "action": "create",
+        "temp_id": "index",
+        "title": "IDX-721 新版索引生产灰度",
+        "category": "delivery",
+        "entities": [
+          "IDX-721"
+        ],
+        "progress": {
+          "summary": "IDX-721 新版索引从 5% 放量至 20%，检索延迟正常。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_2",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "IDX-721 在 20% 灰度出现大量超时，已回滚至 0% 并暂停放量。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_2"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_3",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "IDX-721 超时修复已合入且测试库重建通过，生产灰度尚未恢复。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_3"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_rollout:rollback_4",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": {
+          "summary": "IDX-721 迁移复跑发现丢字段，生产放量重新受阻并维持 0%。",
+          "evidence": [
+            {
+              "chat_id": "oc_rollout",
+              "message_id": "rollback_4"
+            }
+          ]
+        }
+      },
+      {
+        "cluster_id": "oc_rollout:rollback_5",
+        "action": "attach",
+        "topic_id": "t1800000000-1",
+        "progress": "unchanged"
+      }
+    ]
+  }
+]

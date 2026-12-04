@@ -1,0 +1,41 @@
+[
+  {
+    "routes": [
+      {
+        "cluster_id": "oc_build:build_1",
+        "action": "create",
+        "temp_id": "package",
+        "title": "ANDROID-901 签名租约阻塞打包",
+        "category": "issue",
+        "entities": [
+          "ANDROID-901"
+        ],
+        "progress": [
+          {
+            "summary": "ANDROID-901 因签名租约获取失败未产出内测包，提测冻结。",
+            "evidence": [
+              {
+                "chat_id": "oc_build",
+                "message_id": "build_1"
+              }
+            ]
+          },
+          {
+            "summary": "ANDROID-901 补齐租约续期配置并产出内测包，提测解冻。",
+            "evidence": [
+              {
+                "chat_id": "oc_build",
+                "message_id": "build_3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "cluster_id": "oc_build:build_2",
+        "action": "noise",
+        "progress": "unchanged"
+      }
+    ]
+  }
+]
