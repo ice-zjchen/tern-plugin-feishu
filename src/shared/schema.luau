@@ -27,7 +27,7 @@ schema.FIELDS = ({
 	{ id = "thinking", group = "environment", kind = "choice", default = "default", choices = { "default", "off", "low", "medium", "high" }, label = "思考强度" },
 	{ id = "model_analysis", group = "environment", kind = "text", default = "", label = "机器人指令研判模型", hint = "仅用于显式指令；留空使用默认模型" },
 	{ id = "model_relevance", group = "environment", kind = "text", default = "", label = "判断调度模型", hint = "发起 judge() 的主模型；裁判由 judge 角色配置决定，留空用默认模型" },
-	{ id = "model_cluster", group = "environment", kind = "text", default = "", label = "脉络整理模型", hint = "归类消息并提炼实质进展；留空使用默认模型" },
+	{ id = "model_cluster", group = "environment", kind = "text", default = "", label = "脉络整理模型", hint = "归类消息并提炼实质进展；留空使用默认模型（隔离模式不加载扩展 provider）" },
 	{ id = "workspace", group = "environment", kind = "text", default = "", label = "Workspace 目录", hint = "AI 分析和任务的启动目录，支持绝对路径或 ~/；留空或不存在时用插件数据目录" },
 	{ id = "skills_dir", group = "environment", kind = "text", default = "", label = "Skills 目录", hint = "额外技能目录，相对 Workspace；留空用默认发现规则" },
 

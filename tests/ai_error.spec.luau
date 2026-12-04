@@ -15,6 +15,8 @@ t.test("other process errors keep their original concise formatting", function()
 	t.eq(ai_error.exit(2, "Warning: ignored\npermission denied\nmore detail"), "AI 程序退出码 2：permission denied")
 	t.eq(ai_error.exit(1, ""), "AI 程序退出码 1：没有错误输出")
 	t.eq(ai_error.exit(1, "Warning: ignored\nlogs: /tmp/log"), "AI 程序退出码 1：没有错误输出")
+	t.eq(ai_error.exit(1, "Warning: Default model not found\n", "Google API error (402): credits depleted"), "AI 程序退出码 1：Google API error (402): credits depleted")
+	t.eq(ai_error.exit(1, "real stderr error", "stdout fallback"), "AI 程序退出码 1：real stderr error")
 	t.eq(ai_error.exit(1, string.rep("x", 400)), "AI 程序退出码 1：" .. string.rep("x", 300))
 end)
 

@@ -240,7 +240,7 @@ local function run_turn(turn: Turn, notice: (string?) -> (), done: Done, program
 			-- A provider failure can arrive in the event stream while stderr stays
 			-- empty; classify from that failure text too instead of defaulting to
 			-- service and dropping the structured status.
-			local message = ai_error.exit(result.status, result.stderr or "")
+			local message = ai_error.exit(result.status, result.stderr or "", failure)
 			local detail = if type(result.stderr) == "string" and result.stderr ~= "" then result.stderr
 				else (failure or message)
 			done(nil, session, cost, message, run, error_kind or failure_kind(detail, "service"),
